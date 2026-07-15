@@ -1,8 +1,8 @@
 // Plugin translations, merged into the host i18n store at install time.
 // FLAT keys (dotted notation): the host configures vue-i18n without path traversal.
 export default {
-  'nav.ai': 'Support copilot',
-  'ai.title': 'Support copilot',
+  'nav.ai': 'Ligoj-AI',
+  'ai.title': 'Ligoj-AI',
   'ai.subtitle':
     'Diagnose failures: failing subscription, tool DOWN, unresponsive service — within the limits of your rights.',
   'ai.context': '{n} visible project(s)',

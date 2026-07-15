@@ -1,8 +1,8 @@
 // Traductions du plugin, fusionnées dans le store i18n du host à l'installation.
 // Clés À PLAT (notation pointée) : le host configure vue-i18n sans traversal de chemin.
 export default {
-  'nav.ai': 'Copilote support',
-  'ai.title': 'Copilote de support',
+  'nav.ai': 'Ligoj-AI',
+  'ai.title': 'Ligoj-AI',
   'ai.subtitle':
     'Diagnostiquez les pannes : souscription en échec, outil DOWN, service qui ne répond plus — dans la limite de vos droits.',
   'ai.context': '{n} projet(s) visible(s)',
