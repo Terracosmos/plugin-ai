@@ -21,11 +21,14 @@ async function listProjects() {
  * text fragment. Uses `fetch` directly (not the JSON helper) to consume the
  * response body as a stream.
  *
+ * SSE frames carry two kinds of events: default (answer text) and `step`
+ * (a rights-aware tool the agent is calling — surfaced for transparency).
+ *
  * @param {{message:string, cardType?:string}} payload
- * @param {{onToken:(t:string)=>void, signal?:AbortSignal}} handlers
+ * @param {{onToken:(t:string)=>void, onStep?:(label:string)=>void, signal?:AbortSignal}} handlers
  * @returns {Promise<void>} resolves when the stream ends.
  */
-async function streamChat({ message, cardType }, { onToken, signal } = {}) {
+async function streamChat({ message, cardType }, { onToken, onStep, signal } = {}) {
   const response = await fetch(`${REST}service/ai/chat`, {
     method: 'POST',
     credentials: 'include',
@@ -53,12 +56,15 @@ async function streamChat({ message, cardType }, { onToken, signal } = {}) {
     while ((sep = buffer.indexOf('\n\n')) !== -1) {
       const frame = buffer.slice(0, sep)
       buffer = buffer.slice(sep + 2)
-      const text = frame
-        .split('\n')
+      const lines = frame.split('\n')
+      const event = lines.find((l) => l.startsWith('event:'))?.slice(6).trim()
+      const text = lines
         .filter((l) => l.startsWith('data:'))
         .map((l) => l.slice(l.startsWith('data: ') ? 6 : 5))
         .join('\n')
-      if (text) onToken?.(text)
+      if (!text) continue
+      if (event === 'step') onStep?.(text)
+      else onToken?.(text)
     }
   }
 }

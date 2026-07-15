@@ -7,16 +7,18 @@ import java.io.IOException;
 import java.io.OutputStreamWriter;
 import java.io.Writer;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.List;
-import java.util.stream.Collectors;
 
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-import com.anthropic.core.http.StreamResponse;
+import com.anthropic.models.messages.ContentBlockParam;
+import com.anthropic.models.messages.Message;
 import com.anthropic.models.messages.MessageCreateParams;
-import com.anthropic.models.messages.RawMessageStreamEvent;
+import com.anthropic.models.messages.MessageParam;
+import com.anthropic.models.messages.ToolResultBlockParam;
 
 import jakarta.ws.rs.Consumes;
 import jakarta.ws.rs.GET;
@@ -30,9 +32,10 @@ import jakarta.ws.rs.core.StreamingOutput;
 /**
  * API REST du plugin AI.
  * <p>
- * Deux surfaces : lecture du contexte rights-aware (JSON) et chat streamé (SSE). La réponse du
- * modèle est <strong>ancrée</strong> sur le contexte visible par l'utilisateur courant — l'assistant
- * ne dispose d'aucune donnée que l'utilisateur ne pourrait voir lui-même dans l'UI.
+ * Le chat est un <strong>agent</strong> : le modèle dispose d'outils rights-aware
+ * ({@link AiToolbox}) qu'il appelle lui-même pour interroger les données Ligoj de l'utilisateur.
+ * La boucle exécute les outils, renvoie les résultats au modèle, et streame la réponse finale en
+ * SSE. Les étapes d'outillage sont poussées comme événements {@code step} pour une UX transparente.
  */
 @Service
 @Path("/service/ai")
@@ -40,6 +43,11 @@ import jakarta.ws.rs.core.StreamingOutput;
 @Consumes(MediaType.APPLICATION_JSON)
 @Transactional
 public class AiResource {
+
+	/**
+	 * Nombre maximum d'aller-retours modèle↔outils (garde-fou anti-boucle).
+	 */
+	private static final int MAX_STEPS = 6;
 
 	@Autowired
 	private AiConfiguration configuration;
@@ -49,6 +57,9 @@ public class AiResource {
 
 	@Autowired
 	private AiContextService contextService;
+
+	@Autowired
+	private AiToolbox toolbox;
 
 	/**
 	 * Projets visibles par l'utilisateur courant (socle du contexte assistant).
@@ -62,62 +73,106 @@ public class AiResource {
 	}
 
 	/**
-	 * Chat streamé : renvoie la réponse du modèle en Server-Sent Events (SSE).
+	 * Chat agentique streamé (SSE).
 	 *
 	 * @param request question de l'utilisateur (+ type de carte optionnel).
-	 * @return un flux SSE de fragments de texte.
+	 * @return un flux SSE : événements {@code step} (outillage) puis texte de la réponse.
 	 */
 	@POST
 	@Path("chat")
 	@Produces(MediaType.SERVER_SENT_EVENTS)
 	public Response chat(final AiChatRequest request) {
 		final var client = clientFactory.newClient();
-		final var params = MessageCreateParams.builder().model(configuration.getModel())
-				.maxTokens(configuration.getMaxTokens()).system(buildSystemPrompt())
-				.addUserMessage(request.message()).build();
+		final var tools = toolbox.specs();
+		final var system = buildSystemPrompt();
 
 		final StreamingOutput stream = output -> {
-			try (var writer = new OutputStreamWriter(output, StandardCharsets.UTF_8);
-					StreamResponse<RawMessageStreamEvent> streamResponse = client.messages()
-							.createStreaming(params)) {
-				streamResponse.stream().flatMap(event -> event.contentBlockDelta().stream())
-						.flatMap(delta -> delta.delta().text().stream())
-						.forEach(text -> writeEvent(writer, text.text()));
+			try (var writer = new OutputStreamWriter(output, StandardCharsets.UTF_8)) {
+				final List<MessageParam> history = new ArrayList<>();
+				history.add(MessageParam.builder().role(MessageParam.Role.USER).content(request.message()).build());
+
+				for (int step = 0; step < MAX_STEPS; step++) {
+					final var builder = MessageCreateParams.builder().model(configuration.getModel())
+							.maxTokens(configuration.getMaxTokens()).system(system).messages(history);
+					tools.forEach(builder::addTool);
+					final Message response = client.messages().create(builder.build());
+					history.add(response.toParam());
+
+					final var toolUses = response.content().stream().flatMap(b -> b.toolUse().stream()).toList();
+					if (toolUses.isEmpty()) {
+						// Réponse finale : on streame les blocs de texte.
+						response.content().stream().flatMap(b -> b.text().stream())
+								.forEach(t -> writeText(writer, t.text()));
+						return;
+					}
+
+					// Le modèle demande des outils : on les exécute (rights-aware) et on renvoie les résultats.
+					final List<ContentBlockParam> results = new ArrayList<>();
+					for (final var call : toolUses) {
+						writeStep(writer, stepLabel(call.name()));
+						final var result = toolbox.execute(call.name(), call._input());
+						results.add(ContentBlockParam.ofToolResult(ToolResultBlockParam.builder()
+								.toolUseId(call.id()).content(result).build()));
+					}
+					history.add(MessageParam.builder().role(MessageParam.Role.USER)
+							.contentOfBlockParams(results).build());
+				}
+				writeText(writer, "\n\n_Limite d'étapes atteinte, réponse interrompue._");
 			}
 		};
 		return Response.ok(stream).build();
 	}
 
 	/**
-	 * Construit le prompt système en injectant le contexte rights-aware de l'utilisateur.
+	 * Prompt système : cadre le rôle, impose l'usage des outils et les règles anti-hallucination.
 	 */
 	private String buildSystemPrompt() {
-		final var projects = contextService.visibleProjects().stream()
-				.map(p -> "- %s (%s), %d souscription(s)".formatted(p.name(), p.pkey(), p.subscriptions()))
-				.collect(Collectors.joining("\n"));
 		return """
 				Tu es l'assistant intégré à Ligoj, l'outil de gestion des services et coûts cloud de la DSI.
-				Réponds en français, de façon concise et actionnable.
+				Réponds en français, de façon concise et actionnable, au format Markdown.
+
+				Tu disposes d'OUTILS pour interroger les données réelles de l'utilisateur (projets,
+				souscriptions, empreinte d'accès). Ces outils respectent déjà ses droits : ils ne
+				renvoient que ce qu'il a le droit de voir.
 
 				RÈGLES ABSOLUES :
-				- Réponds UNIQUEMENT à partir du contexte fourni ci-dessous. N'invente jamais de projet, \
-				coût, droit ou souscription absent du contexte.
-				- Si l'information n'est pas dans le contexte, dis-le et oriente vers l'écran Ligoj concerné.
+				- Utilise TOUJOURS les outils pour obtenir des faits (projets, souscriptions, accès).
+				  N'invente jamais un projet, une souscription, un coût ou un droit.
+				- Si un outil ne renvoie pas l'information, dis-le et oriente vers l'écran Ligoj concerné.
 				- Ne divulgue jamais de secret, mot de passe ou clé d'API.
-
-				CONTEXTE (projets visibles par l'utilisateur courant) :
-				%s
-				""".formatted(projects.isBlank() ? "(aucun projet visible)" : projects);
+				- Cite les clés/identifiants exacts renvoyés par les outils.
+				""";
 	}
 
 	/**
-	 * Écrit un fragment de texte au format SSE ({@code data: ...\n\n}).
+	 * Libellé lisible d'une étape d'outillage, poussé à l'UI.
 	 */
-	private void writeEvent(final Writer writer, final String text) {
+	private String stepLabel(final String toolName) {
+		return switch (toolName) {
+		case "list_projects" -> "Consultation de tes projets…";
+		case "get_project_details" -> "Analyse d'un projet…";
+		case "access_footprint" -> "Vérification de ton empreinte d'accès…";
+		default -> "Appel de l'outil " + toolName + "…";
+		};
+	}
+
+	/**
+	 * Événement SSE de type {@code step} (activité d'outillage).
+	 */
+	private void writeStep(final Writer writer, final String label) {
+		write(writer, "event: step\ndata: " + label.replace("\n", " ") + "\n\n");
+	}
+
+	/**
+	 * Fragment de texte de la réponse, au format SSE ({@code data: ...}).
+	 */
+	private void writeText(final Writer writer, final String text) {
+		write(writer, "data: " + text.replace("\n", "\ndata: ") + "\n\n");
+	}
+
+	private void write(final Writer writer, final String frame) {
 		try {
-			writer.write("data: ");
-			writer.write(text.replace("\n", "\ndata: "));
-			writer.write("\n\n");
+			writer.write(frame);
 			writer.flush();
 		} catch (final IOException e) {
 			throw new IllegalStateException("SSE write failed", e);

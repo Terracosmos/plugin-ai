@@ -1,10 +1,15 @@
 # Plugin AI pour Ligoj — Documentation
 
 > Assistant IA intégré à Ligoj, **rights-aware** (respecte les droits de l'utilisateur connecté),
-> multi-fournisseur (Anthropic / passerelle / Bedrock / Foundry), avec chat **streamé**.
+> multi-fournisseur (Anthropic / passerelle / Bedrock / Foundry), avec un chat **agentique streamé**.
 >
-> Statut : **socle fonctionnel vérifié** — backend compile (`mvn compile`), UI build (`vite build`),
-> câblage hôte en place. Prochaines briques : serveur MCP, cartes coûts/accès enrichies.
+> Ce n'est pas un simple chatbot : c'est un **agent** qui appelle lui-même des **outils rights-aware**
+> pour interroger les données réelles de l'utilisateur (projets, souscriptions, empreinte d'accès),
+> avec les étapes d'outillage affichées en direct pour la transparence.
+>
+> Statut : **socle agentique vérifié** — backend compile (`mvn compile`, `BUILD SUCCESS` contre le
+> vrai SDK `anthropic-java` + le vrai socle Ligoj), UI build (`vite build`), câblage hôte en place.
+> Prochaines briques : serveur MCP, outil coûts (via plugin-prov), actions.
 
 ---
 
@@ -40,14 +45,17 @@ dans le contexte du modèle passe par les requêtes de visibilité déjà en pla
 ┌────────▼───────────────────────────────────────────────────────────┐
 │  Backend — module Maven "plugin-ai"  (Spring + JAX-RS/CXF)         │
 │                                                                     │
-│  AiResource         @Path("/service/ai")   REST (JSON + SSE)       │
-│     ├─ AiContextService   ← rights-aware (securityHelper.getLogin) │
-│     │      projectRepository.findAllLight(login, …)  (JPQL visib.) │
-│     ├─ AiClientFactory    ← construit le client selon le provider  │
-│     └─ AiConfiguration    ← lit la config (ConfigurationResource)  │
+│  AiResource   @Path("/service/ai")   BOUCLE D'AGENT (SSE)          │
+│     │   modèle ⇄ outils jusqu'à la réponse finale                  │
+│     ├─ AiToolbox         ← OUTILS rights-aware appelés par le modèle│
+│     │      list_projects · get_project_details · access_footprint  │
+│     │      (findAllLight / findAllByProject, filtrés par login)    │
+│     ├─ AiContextService  ← contexte projets (pour l'UI)            │
+│     ├─ AiClientFactory   ← construit le client selon le provider   │
+│     └─ AiConfiguration   ← lit la config (ConfigurationResource)   │
 │  AiPluginResource   FeaturePlugin "service:ai" + node.csv          │
 └────────┼───────────────────────────────────────────────────────────┘
-         │  SDK anthropic-java (Messages API, streaming)
+         │  SDK anthropic-java (Messages API, tool use, streaming)
 ┌────────▼───────────────────────────────────────────────────────────┐
 │  Modèle Claude — Anthropic direct, passerelle, Bedrock ou Foundry  │
 └─────────────────────────────────────────────────────────────────────┘
@@ -72,9 +80,10 @@ plugin-ai/
 │   │   ├── AiPluginResource.java  # FeaturePlugin "service:ai" (+ node.csv)
 │   │   ├── AiConfiguration.java   # config multi-provider (secrets via ConfigurationResource)
 │   │   ├── AiClientFactory.java   # fabrique le client Claude selon le provider
-│   │   ├── AiContextService.java  # contexte RIGHTS-AWARE (projets visibles)
+│   │   ├── AiToolbox.java         # OUTILS rights-aware appelés par l'agent (tool use)
+│   │   ├── AiContextService.java  # contexte RIGHTS-AWARE (projets visibles, pour l'UI)
 │   │   ├── AiChatRequest.java     # DTO de requête chat
-│   │   └── AiResource.java        # REST : /context/projects + /chat (SSE)
+│   │   └── AiResource.java        # REST : /context/projects + /chat (boucle d'agent, SSE)
 │   └── resources/csv/node.csv     # déclaration du node "service:ai"
 └── ui/                            # UI Vue (bundle Vite)
     ├── package.json · vite.config.js
@@ -126,19 +135,33 @@ Projets **visibles par l'utilisateur courant**. Réponse :
 [ { "name": "Projet A", "pkey": "proj-a", "description": "...", "subscriptions": 3 } ]
 ```
 
-### `POST /service/ai/chat`
+### `POST /service/ai/chat` — boucle d'agent
 Corps :
 ```json
 { "message": "Quels sont mes accès ?", "cardType": "diagnose-access" }
 ```
 `cardType` est optionnel (`diagnose-access` | `cloud-costs` | `troubleshooting` | `null`).
 
-Réponse : flux **Server-Sent Events** (`text/event-stream`), un fragment de texte par événement
-`data:`. Le front (`service.js → streamChat`) reconstitue la réponse au fil de l'eau.
+Réponse : flux **Server-Sent Events** (`text/event-stream`) avec **deux types d'événements** :
+- `event: step` — le modèle appelle un outil rights-aware (affiché en direct dans l'UI, ex.
+  « Consultation de tes projets… »).
+- *(défaut)* `data:` — un fragment de la **réponse finale**.
 
-Le prompt système injecte le contexte rights-aware et impose des **règles anti-hallucination**
-(répondre uniquement à partir du contexte, ne jamais inventer projet/coût/droit, ne pas divulguer
-de secret).
+Côté serveur, `AiResource` exécute la boucle : le modèle décide quels outils appeler (`AiToolbox`),
+le backend les exécute, renvoie les résultats au modèle, et recommence jusqu'à la réponse finale
+(borné par `MAX_STEPS = 6`). Le prompt système impose l'**usage des outils** et des règles
+**anti-hallucination** (ne jamais inventer projet/coût/droit, ne pas divulguer de secret).
+
+### Outils rights-aware (`AiToolbox`)
+Ce que l'agent peut appeler ; chaque outil est scopé au login courant.
+
+| Outil | Args | Renvoie |
+|---|---|---|
+| `list_projects` | — | Projets visibles (nom, pkey, description, #souscriptions) |
+| `get_project_details` | `pkey` | Souscriptions d'un projet visible + l'outil (node) de chacune |
+| `access_footprint` | — | Login + nombre de projets visibles + outils atteignables |
+
+Un outil « coûts » (via `plugin-prov`) est prévu en P1.
 
 ---
 
@@ -146,7 +169,8 @@ de secret).
 
 | Garde-fou | Mécanisme |
 |---|---|
-| **Rights-aware** | `AiContextService` filtre par `securityHelper.getLogin()` via le JPQL de visibilité Ligoj (`ProjectRepository.findAllLight`). L'assistant hérite exactement de la visibilité de l'utilisateur. |
+| **Rights-aware** | `AiToolbox` **et** `AiContextService` filtrent par `securityHelper.getLogin()` via le JPQL de visibilité Ligoj (`findAllLight`, `findAllByProject`). Même les outils que l'agent appelle lui-même n'accèdent qu'à ce que l'utilisateur peut voir. |
+| **Boucle bornée** | `MAX_STEPS = 6` aller-retours modèle↔outils : pas de boucle infinie ni d'explosion de coûts. |
 | **Read-only d'abord** | Le socle ne propose que de la lecture. Toute action mutante viendra plus tard, derrière confirmation explicite. |
 | **Secrets** | La clé d'API est stockée chiffrée (`ConfigurationResource`), jamais renvoyée au front. |
 | **Anti-hallucination** | Prompt système : réponse ancrée sur le contexte, refus d'inventer des données factuelles. |
@@ -186,10 +210,11 @@ l'entrée « Assistant IA » apparaît dans la barre latérale pour tout utilisa
 
 ## 8. Vérifications effectuées
 
-- `mvn compile` (plugin-ai) : **OK** — validé contre le vrai socle Ligoj (`plugin-parent 4.3.2`,
-  `ProjectRepository`, `SecurityHelper`, `ConfigurationResource`) et le vrai SDK
-  `com.anthropic:anthropic-java:2.34.0` (streaming, modèle configurable, `contentBlockDelta`).
-- `vite build` (ui) : **OK** — bundle 10 Ko, dépendances partagées (`vue`, `vuetify`…) bien externalisées.
+- `mvn compile` (plugin-ai) : **BUILD SUCCESS** — validé contre le vrai socle Ligoj
+  (`plugin-parent 4.3.2`, `ProjectRepository`, `SubscriptionRepository`, `SecurityHelper`,
+  `ConfigurationResource`) et le vrai SDK `com.anthropic:anthropic-java:2.34.0` (tool use :
+  `Tool`/`ToolResultBlockParam`/`Message.toParam()`, modèle configurable, streaming).
+- `vite build` (ui) : **OK** — bundle ~11 Ko, dépendances partagées (`vue`, `vuetify`…) externalisées.
 
 Non encore testé de bout en bout dans une instance en fonctionnement (nécessite une clé d'API et un
 backend démarré).
@@ -200,9 +225,9 @@ backend démarré).
 
 | Phase | Contenu |
 |---|---|
-| **P0 — Socle** *(fait)* | Feature, config multi-provider, contexte rights-aware, REST chat streamé, UI cartes+chat, câblage hôte. |
-| **P1 — Serveur MCP** | Exposer `visibleProjects` (+ `diagnose_access`, `get_cloud_costs`) comme **outils MCP** rights-aware, consommés par l'assistant (tool use). |
-| **P2 — Cartes enrichies** | Brancher l'estimation de coûts sur `plugin-prov` (via `ServicePluginLocator`), le diagnostic d'accès sur les délégations (`DelegateNode`/`DelegateOrg`). |
+| **P0 — Socle agentique** *(fait)* | Feature, config multi-provider, **boucle d'agent + outils rights-aware** (`list_projects`, `get_project_details`, `access_footprint`), chat streamé avec étapes d'outillage visibles, UI cartes+chat, câblage hôte. |
+| **P1 — Coûts & accès** | Outil `get_cloud_costs` branché sur `plugin-prov` (via `ServicePluginLocator`) ; `diagnose_access` enrichi par les délégations (`DelegateNode`/`DelegateOrg`). |
+| **P2 — Serveur MCP** | Réexposer `AiToolbox` comme **serveur MCP** standard, réutilisable par d'autres clients (IDE, Claude Desktop) au-delà de l'UI Ligoj. |
 | **P3 — Actions & audit** | Actions mutantes derrière confirmation, journalisation des échanges, Guardrails. |
 
 ---

@@ -46,7 +46,7 @@ async function send(message, cardType = null) {
   if (!text || streaming.value) return
   draft.value = ''
   messages.value.push({ role: 'user', text })
-  const assistant = { role: 'assistant', text: '' }
+  const assistant = { role: 'assistant', text: '', steps: [] }
   messages.value.push(assistant)
   streaming.value = true
   await scrollToEnd()
@@ -57,6 +57,10 @@ async function send(message, cardType = null) {
       { message: text, cardType },
       {
         signal: abort.signal,
+        onStep: (label) => {
+          assistant.steps.push(label)
+          scrollToEnd()
+        },
         onToken: (chunk) => {
           assistant.text += chunk
           scrollToEnd()
@@ -126,8 +130,17 @@ function onKeydown(e) {
       <div v-for="(m, i) in messages" :key="i" class="ai-msg" :class="m.role">
         <v-icon v-if="m.role === 'assistant'" size="20" color="indigo" class="ai-msg-icon">mdi-robot-outline</v-icon>
         <div class="ai-bubble">
+          <!-- Agent tool activity (rights-aware), surfaced live for transparency -->
+          <div v-if="m.steps && m.steps.length" class="ai-steps">
+            <div v-for="(s, si) in m.steps" :key="si" class="ai-step">
+              <v-icon size="13" :color="si === m.steps.length - 1 && !m.text ? 'indigo' : 'grey'">
+                {{ si === m.steps.length - 1 && !m.text ? 'mdi-loading mdi-spin' : 'mdi-check' }}
+              </v-icon>
+              <span>{{ s }}</span>
+            </div>
+          </div>
           <span v-if="m.text">{{ m.text }}</span>
-          <span v-else class="ai-typing"><span></span><span></span><span></span></span>
+          <span v-else-if="!m.steps || !m.steps.length" class="ai-typing"><span></span><span></span><span></span></span>
         </div>
         <v-icon v-if="m.role === 'user'" size="20" color="grey-darken-1" class="ai-msg-icon">mdi-account</v-icon>
       </div>
@@ -173,6 +186,8 @@ function onKeydown(e) {
 .ai-msg-icon { margin-top: 6px; }
 .ai-bubble { padding: 10px 14px; border-radius: 14px; max-width: 78%; white-space: pre-wrap; line-height: 1.5; font-size: 0.92rem; }
 .ai-msg.assistant .ai-bubble { background: rgba(63, 81, 181, 0.08); border-top-left-radius: 4px; }
+.ai-steps { display: flex; flex-direction: column; gap: 3px; margin-bottom: 6px; }
+.ai-step { display: flex; align-items: center; gap: 6px; font-size: 0.8rem; opacity: 0.75; }
 .ai-msg.user .ai-bubble { background: rgba(120, 120, 120, 0.14); border-top-right-radius: 4px; }
 .ai-typing { display: inline-flex; gap: 4px; }
 .ai-typing span { width: 6px; height: 6px; border-radius: 50%; background: currentColor; opacity: 0.4; animation: ai-blink 1.2s infinite; }
