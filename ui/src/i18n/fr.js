@@ -10,10 +10,10 @@ export default {
   'ai.placeholder': 'Décrivez le problème…  (Entrée pour envoyer, Maj+Entrée pour un saut de ligne)',
   'ai.error': 'Une erreur est survenue lors de la génération de la réponse.',
   'ai.card.health.title': 'État de santé',
-  'ai.card.health.desc': 'Voir quelles souscriptions sont UP ou DOWN.',
+  'ai.card.health.desc': 'Voir les souscriptions UP ou DOWN.',
   'ai.card.health.prompt':
     'Fais un état de santé de mes projets et signale toutes les souscriptions en échec (DOWN).',
-  'ai.card.failure.title': 'Diagnostiquer une panne',
+  'ai.card.failure.title': 'Diagnostic de panne',
   'ai.card.failure.desc': 'Trouver la cause d’une souscription en échec.',
   'ai.card.failure.prompt':
     'Une de mes souscriptions ne fonctionne plus. Aide-moi à trouver laquelle, re-teste-la en direct et explique la cause probable.',

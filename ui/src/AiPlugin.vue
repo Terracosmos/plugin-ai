@@ -194,8 +194,8 @@ function onKeydown(e) {
 .ai__cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 12px; }
 .ai__card {
   --c: var(--accent);
-  display: flex; align-items: center; gap: 13px; text-align: left;
-  padding: 16px 16px; cursor: pointer;
+  display: flex; align-items: center; gap: 12px; text-align: left;
+  padding: 16px 15px; cursor: pointer;
   border-radius: 16px;
   background: var(--surface);
   border: 1px solid rgba(var(--v-theme-on-surface), .10);
@@ -209,13 +209,20 @@ function onKeydown(e) {
 }
 .ai__card:disabled { opacity: .55; cursor: default; }
 .ai__card-icon {
-  flex: none; width: 42px; height: 42px; border-radius: 50%;
+  flex: none; width: 40px; height: 40px; border-radius: 50%;
   display: grid; place-items: center;
   background: color-mix(in srgb, var(--c) 13%, transparent);
 }
-.ai__card-body { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
-.ai__card-title { font-weight: 650; font-size: .93rem; color: var(--ink); }
-.ai__card-desc { font-size: .79rem; line-height: 1.4; color: var(--ink-3); }
+.ai__card-body { display: flex; flex-direction: column; gap: 3px; min-width: 0; flex: 1; }
+.ai__card-title {
+  font-weight: 650; font-size: .92rem; color: var(--ink);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.ai__card-desc {
+  font-size: .79rem; line-height: 1.4; color: var(--ink-3);
+  display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical;
+  overflow: hidden; min-height: 2.24em;
+}
 .ai__card-arrow { color: var(--ink-3); opacity: .5; transition: transform .16s, opacity .16s, color .16s; }
 .ai__card:hover:not(:disabled) .ai__card-arrow { transform: translateX(3px); opacity: 1; color: var(--c); }
 @keyframes ai-rise { from { opacity: 0; transform: translateY(10px) } to { opacity: 1; transform: translateY(0) } }
