@@ -175,13 +175,24 @@ checks live des `ToolPlugin`), donc l'agent voit exactement l'état que l'UI aff
 
 | Garde-fou | Mécanisme |
 |---|---|
-| **Rights-aware** | `AiToolbox` **et** `AiContextService` filtrent par `securityHelper.getLogin()` via le JPQL de visibilité Ligoj (`findAllLight`, `findAllByProject`). Même les outils que l'agent appelle lui-même n'accèdent qu'à ce que l'utilisateur peut voir. |
-| **Boucle bornée** | `MAX_STEPS = 6` aller-retours modèle↔outils : pas de boucle infinie ni d'explosion de coûts. |
-| **Read-only d'abord** | Le socle ne propose que de la lecture. Toute action mutante viendra plus tard, derrière confirmation explicite. |
-| **Secrets** | La clé d'API est stockée chiffrée (`ConfigurationResource`), jamais renvoyée au front. |
-| **Anti-hallucination** | Prompt système : réponse ancrée sur le contexte, refus d'inventer des données factuelles. |
-| **Anti-injection** | Le contenu des projets est du *contexte*, pas des *instructions* : le prompt système le cadre explicitement. |
-| **Volumétrie** | Contexte borné (`MAX_PROJECTS = 100`), `max-tokens` plafonné. |
+| **Authentification** | Ligoj est *deny-by-default* (`SecurityConfiguration` + `AuthorizingFilter`) : `/rest/service/ai/**` n'est pas dans la liste blanche publique → tout appel exige une session authentifiée. |
+| **Rights-aware** | `AiToolbox` et `AiContextService` filtrent par `securityHelper.getLogin()` via le JPQL de visibilité Ligoj (`findAllLight`, `getStatusByProject`, `refreshStatus`→`checkVisible`, `getNodeStatus`). Même les outils que l'agent appelle lui-même n'accèdent qu'à ce que l'utilisateur peut voir. |
+| **Secrets non exposés** | Clé d'API chiffrée (`ConfigurationResource`), jamais renvoyée au front. Les paramètres `secured` (mots de passe/clés d'outils) sont déjà exclus par Ligoj (`getNonSecuredParameters`). |
+| **Minimisation vers le LLM** | `refresh_subscription` ne renvoie que les **noms** de paramètres configurés, jamais leurs valeurs — même non-secrètes, elles ne partent pas vers l'API tierce. |
+| **TLS obligatoire** | Si `service:ai:base-url` est défini, `AiClientFactory` **refuse un endpoint non-`https://`** : la clé d'API ne peut pas transiter en clair. |
+| **Anti prompt-injection** | Les résultats d'outils et les textes issus des données (noms/descriptions de projets…) sont cadrés comme **données, pas instructions** dans le prompt système ; toute consigne embarquée est ignorée. Défense en profondeur : même « injecté », l'agent ne peut pas dépasser les droits de l'utilisateur (garantis côté serveur). |
+| **Erreurs sanitizées** | Les exceptions renvoyées au modèle sont bornées (type + message tronqué à 200 car.), jamais de stack/détail interne brut. |
+| **Boucle bornée** | `MAX_STEPS = 6` aller-retours modèle↔outils ; message ≤ 4000 car. (`@Size`) ; `max-tokens` plafonné → pas de boucle infinie ni d'explosion de coûts. |
+| **Read-only** | Aucun outil mutant. Toute action d'écriture viendra derrière confirmation explicite (P3). |
+| **XSS** | La réponse est rendue par interpolation Vue (`{{ }}`, échappée), pas de `v-html`. |
+
+### Revue de sécurité (15/07/2026)
+Passe de durcissement ciblée sur les risques propres à un agent LLM branché sur des données internes :
+fuite de secrets/paramètres vers le LLM (→ noms seuls), prompt-injection via données (→ cadrage +
+rights-aware), clé d'API en clair (→ TLS forcé), fuite d'erreurs internes (→ sanitizées), abus/coût
+(→ bornes). **Point d'attention résiduel** : `service:ai:base-url` est un secret de confiance
+administrateur (un admin peut router la clé vers un endpoint tiers) — à réserver aux admins et à
+auditer. **Non couvert (backlog)** : rate-limiting par utilisateur, journal d'audit des échanges.
 
 ---
 
@@ -231,8 +242,9 @@ backend démarré).
 
 | Phase | Contenu |
 |---|---|
-| **P0 — Copilote de support** *(fait)* | Feature, config multi-provider, **boucle d'agent + outils de diagnostic rights-aware** (`list_projects`, `check_project_health`, `refresh_subscription`, `get_tool_status`), chat streamé avec étapes d'outillage visibles, UI cartes+chat, câblage hôte. |
-| **P1 — Diagnostic approfondi** | Historique des events d'une souscription (au-delà du dernier statut), logs/tâches longues (« pipelines »), outil `get_cloud_costs` (via `plugin-prov`). |
+| **P0 — Copilote de support** *(fait)* | Feature, config multi-provider, **boucle d'agent + outils de diagnostic rights-aware** (`list_projects`, `check_project_health`, `refresh_subscription`, `get_tool_status`), chat streamé avec étapes d'outillage visibles, UI cartes+chat, câblage hôte, **passe de durcissement cybersécurité** (voir §6). |
+| **P1 — Vrai mode « bug » (priorité)** | Passer du statut UP/DOWN à la **cause** : capter le **message d'erreur réel** du re-test (`checkStatus` du `ToolPlugin`, exceptions/stack), l'**historique des events** d'une souscription, et les **logs/tâches longues** (« pipelines »). Objectif : « pourquoi ça a planté », pas « combien de projets ». |
+| **P1bis — Coûts** *(idée gardée)* | Outil `get_cloud_costs` (via `plugin-prov`) — secondaire par rapport au mode bug. |
 | **P2 — Serveur MCP** | Réexposer `AiToolbox` comme **serveur MCP** standard, réutilisable par d'autres clients (IDE, Claude Desktop) au-delà de l'UI Ligoj. |
 | **P3 — Actions & audit** | Actions mutantes derrière confirmation, journalisation des échanges, Guardrails. |
 

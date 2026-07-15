@@ -54,6 +54,11 @@ public class AiClientFactory {
 		final var builder = AnthropicOkHttpClient.builder().apiKey(apiKey);
 		final var baseUrl = configuration.getBaseUrl();
 		if (StringUtils.isNotBlank(baseUrl)) {
+			// The API key is sent to this endpoint — refuse a non-TLS URL so it can never
+			// travel in clear text (guards against a mis-set or downgraded gateway URL).
+			if (!baseUrl.regionMatches(true, 0, "https://", 0, 8)) {
+				throw new ValidationJsonException(AiConfiguration.PREFIX + "base-url", "https-required");
+			}
 			builder.baseUrl(baseUrl);
 		}
 		return builder.build();

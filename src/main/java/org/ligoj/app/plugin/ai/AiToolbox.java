@@ -6,6 +6,7 @@ package org.ligoj.app.plugin.ai;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeSet;
 
 import org.ligoj.app.api.NodeStatus;
 import org.ligoj.app.dao.ProjectRepository;
@@ -101,7 +102,8 @@ public class AiToolbox {
 			default -> "{\"error\":\"unknown tool: " + name + "\"}";
 			};
 		} catch (final RuntimeException e) {
-			return "{\"error\":\"" + e.getClass().getSimpleName() + ": " + String.valueOf(e.getMessage()) + "\"}";
+			// Return a bounded, sanitized error to the model — never a raw stack/internal detail.
+			return json(Map.of("error", e.getClass().getSimpleName(), "detail", truncate(e.getMessage(), 200)));
 		}
 	}
 
@@ -157,7 +159,12 @@ public class AiToolbox {
 		out.put("subscriptionId", status.getId());
 		out.put("tool", status.getNode());
 		out.put("status", status.getStatus() == null ? "unknown" : status.getStatus().name());
-		out.put("parameters", status.getParameters());
+		// Data minimization: expose only the CONFIGURED PARAMETER NAMES, never their values.
+		// Ligoj already strips secured (secret) parameters; we additionally keep non-secret
+		// values out of the third-party LLM request — the agent only needs to know what is set.
+		final var parameters = status.getParameters();
+		out.put("configuredParameters",
+				parameters == null ? List.of() : new TreeSet<>(parameters.keySet()));
 		return out;
 	}
 
@@ -196,6 +203,13 @@ public class AiToolbox {
 		} catch (final NumberFormatException e) {
 			return null;
 		}
+	}
+
+	private String truncate(final String value, final int max) {
+		if (value == null) {
+			return "";
+		}
+		return value.length() <= max ? value : value.substring(0, max) + "…";
 	}
 
 	private String json(final Object value) {
