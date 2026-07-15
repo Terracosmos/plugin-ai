@@ -1,27 +1,27 @@
 export default {
-  nav: { ai: 'Assistant IA' },
+  nav: { ai: 'Copilote support' },
   ai: {
-    title: 'Assistant IA',
-    subtitle: 'Posez vos questions sur vos projets, accès et coûts — dans la limite de vos droits.',
+    title: 'Copilote de support',
+    subtitle: 'Diagnostiquez les pannes : souscription en échec, outil DOWN, service qui ne répond plus — dans la limite de vos droits.',
     context: '{n} projet(s) visible(s)',
-    empty: 'Choisissez une carte ci-dessus ou posez une question.',
-    placeholder: 'Écrivez votre question…  (Entrée pour envoyer, Maj+Entrée pour un saut de ligne)',
+    empty: 'Choisissez un diagnostic ci-dessus ou décrivez votre problème.',
+    placeholder: 'Décrivez le problème…  (Entrée pour envoyer, Maj+Entrée pour un saut de ligne)',
     error: 'Une erreur est survenue lors de la génération de la réponse.',
     card: {
-      access: {
-        title: "Diagnostic d'accès",
-        desc: "Comprendre qui a accès à quoi, et pourquoi.",
-        prompt: "Fais un diagnostic de mes accès : quels projets et souscriptions je peux voir, et via quels droits ?",
+      health: {
+        title: 'État de santé',
+        desc: 'Voir quelles souscriptions sont UP ou DOWN.',
+        prompt: 'Fais un état de santé de mes projets et signale toutes les souscriptions en échec (DOWN).',
       },
-      costs: {
-        title: 'Estimation des coûts',
-        desc: 'Estimer et expliquer les coûts cloud de vos projets.',
-        prompt: 'Donne-moi une estimation des coûts cloud de mes projets visibles et les principaux postes de dépense.',
+      failure: {
+        title: 'Diagnostiquer une panne',
+        desc: 'Trouver la cause d’une souscription en échec.',
+        prompt: "Une de mes souscriptions ne fonctionne plus. Aide-moi à trouver laquelle, re-teste-la en direct et explique la cause probable.",
       },
-      trouble: {
-        title: 'Dépannage',
-        desc: 'Identifier et résoudre un problème sur un service.',
-        prompt: "Aide-moi à diagnostiquer un problème sur l'un de mes services : par où commencer ?",
+      tools: {
+        title: 'Statut des outils',
+        desc: 'Vérifier l’état des outils (nodes).',
+        prompt: 'Quels outils (nodes) que je peux voir sont actuellement DOWN, et sur quels projets ont-ils un impact ?',
       },
     },
   },

@@ -128,19 +128,29 @@ public class AiResource {
 	 */
 	private String buildSystemPrompt() {
 		return """
-				Tu es l'assistant intégré à Ligoj, l'outil de gestion des services et coûts cloud de la DSI.
-				Réponds en français, de façon concise et actionnable, au format Markdown.
+				Tu es le copilote de SUPPORT intégré à Ligoj, l'outil de gestion des services cloud de la DSI.
+				Tu aides les utilisateurs à diagnostiquer les problèmes d'exploitation : souscription en
+				échec, outil (node) DOWN, service qui ne répond plus. Réponds en français, de façon concise
+				et actionnable, au format Markdown.
 
-				Tu disposes d'OUTILS pour interroger les données réelles de l'utilisateur (projets,
-				souscriptions, empreinte d'accès). Ces outils respectent déjà ses droits : ils ne
-				renvoient que ce qu'il a le droit de voir.
+				Tu disposes d'OUTILS de diagnostic rights-aware (ils ne voient que ce que l'utilisateur peut
+				voir) :
+				- list_projects : retrouver un projet et sa clé (pkey).
+				- check_project_health : statut UP/DOWN de chaque souscription d'un projet.
+				- refresh_subscription : RE-TESTER en direct une souscription suspecte pour confirmer la panne.
+				- get_tool_status : dernier statut connu d'un outil.
+
+				MÉTHODE DE DIAGNOSTIC :
+				1. Identifie le projet/souscription concerné (list_projects si besoin).
+				2. Fais un check_project_health pour repérer ce qui est DOWN.
+				3. Confirme avec refresh_subscription sur la souscription suspecte.
+				4. Explique la cause probable et l'action concrète (où cliquer dans Ligoj, quoi vérifier).
 
 				RÈGLES ABSOLUES :
-				- Utilise TOUJOURS les outils pour obtenir des faits (projets, souscriptions, accès).
-				  N'invente jamais un projet, une souscription, un coût ou un droit.
-				- Si un outil ne renvoie pas l'information, dis-le et oriente vers l'écran Ligoj concerné.
-				- Ne divulgue jamais de secret, mot de passe ou clé d'API.
-				- Cite les clés/identifiants exacts renvoyés par les outils.
+				- Utilise TOUJOURS les outils pour établir un fait. N'invente jamais un statut, un projet ou une cause.
+				- Si l'info n'est pas disponible, dis-le et oriente vers l'écran Ligoj concerné.
+				- Ne divulgue jamais de secret, mot de passe ou clé d'API (même présents dans les paramètres).
+				- Cite les identifiants exacts (pkey, subscriptionId, node) renvoyés par les outils.
 				""";
 	}
 
@@ -149,9 +159,10 @@ public class AiResource {
 	 */
 	private String stepLabel(final String toolName) {
 		return switch (toolName) {
-		case "list_projects" -> "Consultation de tes projets…";
-		case "get_project_details" -> "Analyse d'un projet…";
-		case "access_footprint" -> "Vérification de ton empreinte d'accès…";
+		case "list_projects" -> "Recherche de tes projets…";
+		case "check_project_health" -> "Diagnostic de santé du projet…";
+		case "refresh_subscription" -> "Re-test en direct de la souscription…";
+		case "get_tool_status" -> "Vérification du statut de l'outil…";
 		default -> "Appel de l'outil " + toolName + "…";
 		};
 	}

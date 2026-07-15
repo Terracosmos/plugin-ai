@@ -19,9 +19,9 @@ const scroller = ref(null)
 let abort = null
 
 const cards = computed(() => [
-  { type: 'diagnose-access', icon: 'mdi-key-chain', color: 'indigo', titleKey: 'ai.card.access.title', descKey: 'ai.card.access.desc', promptKey: 'ai.card.access.prompt' },
-  { type: 'cloud-costs', icon: 'mdi-currency-eur', color: 'teal', titleKey: 'ai.card.costs.title', descKey: 'ai.card.costs.desc', promptKey: 'ai.card.costs.prompt' },
-  { type: 'troubleshooting', icon: 'mdi-lifebuoy', color: 'deep-orange', titleKey: 'ai.card.trouble.title', descKey: 'ai.card.trouble.desc', promptKey: 'ai.card.trouble.prompt' },
+  { type: 'health-check', icon: 'mdi-heart-pulse', color: 'teal', titleKey: 'ai.card.health.title', descKey: 'ai.card.health.desc', promptKey: 'ai.card.health.prompt' },
+  { type: 'diagnose-failure', icon: 'mdi-alert-circle-outline', color: 'deep-orange', titleKey: 'ai.card.failure.title', descKey: 'ai.card.failure.desc', promptKey: 'ai.card.failure.prompt' },
+  { type: 'tool-status', icon: 'mdi-server-network', color: 'indigo', titleKey: 'ai.card.tools.title', descKey: 'ai.card.tools.desc', promptKey: 'ai.card.tools.prompt' },
 ])
 
 onMounted(async () => {

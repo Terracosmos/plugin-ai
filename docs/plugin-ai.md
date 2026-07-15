@@ -3,9 +3,12 @@
 > Assistant IA intégré à Ligoj, **rights-aware** (respecte les droits de l'utilisateur connecté),
 > multi-fournisseur (Anthropic / passerelle / Bedrock / Foundry), avec un chat **agentique streamé**.
 >
+> Positionnement : **copilote de support / exploitation**. Il aide à diagnostiquer les problèmes
+> opérationnels — souscription en échec, outil (node) DOWN, service qui ne répond plus.
+>
 > Ce n'est pas un simple chatbot : c'est un **agent** qui appelle lui-même des **outils rights-aware**
-> pour interroger les données réelles de l'utilisateur (projets, souscriptions, empreinte d'accès),
-> avec les étapes d'outillage affichées en direct pour la transparence.
+> pour interroger l'état réel de la plateforme (santé des souscriptions, re-test live, statut des
+> outils), avec les étapes d'outillage affichées en direct pour la transparence.
 >
 > Statut : **socle agentique vérifié** — backend compile (`mvn compile`, `BUILD SUCCESS` contre le
 > vrai SDK `anthropic-java` + le vrai socle Ligoj), UI build (`vite build`), câblage hôte en place.
@@ -20,13 +23,13 @@ Le plugin AI ajoute un **assistant conversationnel** qui répond aux questions d
 **dans la limite stricte de ce qu'ils ont le droit de voir**, en s'appuyant sur les données réelles
 de la plateforme plutôt que sur des connaissances générales.
 
-Trois cas d'usage prioritaires (les « cartes » de la maquette) :
+Trois diagnostics prioritaires (les « cartes » de l'UI) :
 
 | Carte | Ce qu'elle fait |
 |---|---|
-| **Diagnostic d'accès** | Explique qui a accès à quoi, et via quels droits/délégations. |
-| **Estimation des coûts** | Estime et détaille les coûts cloud des projets visibles. |
-| **Dépannage** | Aide à diagnostiquer un problème sur un service souscrit. |
+| **État de santé** | Liste les souscriptions UP/DOWN de vos projets. |
+| **Diagnostiquer une panne** | Trouve la souscription en échec, la re-teste en direct, explique la cause. |
+| **Statut des outils** | Repère les outils (nodes) actuellement DOWN et leur impact. |
 
 Principe directeur : **l'assistant ne voit jamais plus que l'utilisateur.** Toute donnée injectée
 dans le contexte du modèle passe par les requêtes de visibilité déjà en place dans Ligoj.
@@ -48,8 +51,8 @@ dans le contexte du modèle passe par les requêtes de visibilité déjà en pla
 │  AiResource   @Path("/service/ai")   BOUCLE D'AGENT (SSE)          │
 │     │   modèle ⇄ outils jusqu'à la réponse finale                  │
 │     ├─ AiToolbox         ← OUTILS rights-aware appelés par le modèle│
-│     │      list_projects · get_project_details · access_footprint  │
-│     │      (findAllLight / findAllByProject, filtrés par login)    │
+│     │      list_projects · check_project_health · refresh_subscr.  │
+│     │      · get_tool_status (statut/visibilité Ligoj, par login)  │
 │     ├─ AiContextService  ← contexte projets (pour l'UI)            │
 │     ├─ AiClientFactory   ← construit le client selon le provider   │
 │     └─ AiConfiguration   ← lit la config (ConfigurationResource)   │
@@ -155,13 +158,16 @@ le backend les exécute, renvoie les résultats au modèle, et recommence jusqu'
 ### Outils rights-aware (`AiToolbox`)
 Ce que l'agent peut appeler ; chaque outil est scopé au login courant.
 
-| Outil | Args | Renvoie |
-|---|---|---|
-| `list_projects` | — | Projets visibles (nom, pkey, description, #souscriptions) |
-| `get_project_details` | `pkey` | Souscriptions d'un projet visible + l'outil (node) de chacune |
-| `access_footprint` | — | Login + nombre de projets visibles + outils atteignables |
+| Outil | Args | Renvoie | Réutilise |
+|---|---|---|---|
+| `list_projects` | — | Projets visibles (nom, pkey, #souscriptions) | `ProjectRepository.findAllLight` |
+| `check_project_health` | `pkey` | Statut UP/DOWN de chaque souscription d'un projet | `SubscriptionResource.getStatusByProject` |
+| `refresh_subscription` | `subscriptionId` | **Re-test live** d'une souscription : statut frais + paramètres | `SubscriptionResource.refreshStatus` (gate `checkVisible`) |
+| `get_tool_status` | `node` | Dernier statut connu d'un outil | `NodeResource.getNodeStatus` |
 
-Un outil « coûts » (via `plugin-prov`) est prévu en P1.
+Ces outils **réutilisent les mécanismes de statut existants** de Ligoj (events `EventType.STATUS`,
+checks live des `ToolPlugin`), donc l'agent voit exactement l'état que l'UI afficherait. Un outil
+« coûts » (via `plugin-prov`) reste possible en P1.
 
 ---
 
@@ -225,8 +231,8 @@ backend démarré).
 
 | Phase | Contenu |
 |---|---|
-| **P0 — Socle agentique** *(fait)* | Feature, config multi-provider, **boucle d'agent + outils rights-aware** (`list_projects`, `get_project_details`, `access_footprint`), chat streamé avec étapes d'outillage visibles, UI cartes+chat, câblage hôte. |
-| **P1 — Coûts & accès** | Outil `get_cloud_costs` branché sur `plugin-prov` (via `ServicePluginLocator`) ; `diagnose_access` enrichi par les délégations (`DelegateNode`/`DelegateOrg`). |
+| **P0 — Copilote de support** *(fait)* | Feature, config multi-provider, **boucle d'agent + outils de diagnostic rights-aware** (`list_projects`, `check_project_health`, `refresh_subscription`, `get_tool_status`), chat streamé avec étapes d'outillage visibles, UI cartes+chat, câblage hôte. |
+| **P1 — Diagnostic approfondi** | Historique des events d'une souscription (au-delà du dernier statut), logs/tâches longues (« pipelines »), outil `get_cloud_costs` (via `plugin-prov`). |
 | **P2 — Serveur MCP** | Réexposer `AiToolbox` comme **serveur MCP** standard, réutilisable par d'autres clients (IDE, Claude Desktop) au-delà de l'UI Ligoj. |
 | **P3 — Actions & audit** | Actions mutantes derrière confirmation, journalisation des échanges, Guardrails. |
 

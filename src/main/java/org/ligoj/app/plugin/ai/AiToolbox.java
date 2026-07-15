@@ -6,11 +6,13 @@ package org.ligoj.app.plugin.ai;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.TreeSet;
 
+import org.ligoj.app.api.NodeStatus;
 import org.ligoj.app.dao.ProjectRepository;
 import org.ligoj.app.dao.SubscriptionRepository;
 import org.ligoj.app.model.Project;
+import org.ligoj.app.resource.node.NodeResource;
+import org.ligoj.app.resource.subscription.SubscriptionResource;
 import org.ligoj.bootstrap.core.security.SecurityHelper;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.PageRequest;
@@ -22,12 +24,12 @@ import com.anthropic.models.messages.Tool;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 /**
- * Outils <strong>rights-aware</strong> exposés au modèle (tool use). Chaque outil s'exécute avec
- * le login de l'utilisateur courant et n'accède qu'à des données que celui-ci pourrait voir dans
- * l'UI — les requêtes passent par les mécanismes de visibilité JPQL de Ligoj.
+ * Outils <strong>rights-aware</strong> de SUPPORT/EXPLOITATION exposés au modèle (tool use).
  * <p>
- * C'est ce qui transforme l'assistant en véritable agent : il va chercher lui-même la donnée
- * (projets, souscriptions, empreinte d'accès) au lieu de se contenter d'un contexte figé.
+ * L'agent est un copilote de diagnostic : il répond à « pourquoi ma souscription est en échec ? »,
+ * « quel outil est DOWN ? », « re-teste ce service » — en réutilisant les mécanismes de statut et
+ * de visibilité déjà en place dans Ligoj. Chaque outil s'exécute avec le login courant et
+ * n'accède qu'à ce que l'utilisateur peut voir.
  */
 @Service
 @Transactional
@@ -44,6 +46,12 @@ public class AiToolbox {
 	private SubscriptionRepository subscriptionRepository;
 
 	@Autowired
+	private SubscriptionResource subscriptionResource;
+
+	@Autowired
+	private NodeResource nodeResource;
+
+	@Autowired
 	private SecurityHelper securityHelper;
 
 	/**
@@ -52,27 +60,28 @@ public class AiToolbox {
 	 * @return la liste des {@link Tool}.
 	 */
 	public List<Tool> specs() {
-		final var noArgs = Tool.InputSchema.builder().build();
 		return List.of(
 				Tool.builder().name("list_projects")
-						.description("Liste les projets visibles par l'utilisateur courant "
-								+ "(nom, clé, description, nombre de souscriptions).")
-						.inputSchema(noArgs).build(),
-				Tool.builder().name("get_project_details")
-						.description("Détaille un projet visible : ses souscriptions et l'outil "
-								+ "(node) associé à chacune. Paramètre: pkey (clé du projet).")
-						.inputSchema(Tool.InputSchema.builder()
-								.properties(Tool.InputSchema.Properties.builder()
-										.putAdditionalProperty("pkey",
-												JsonValue.from(Map.of("type", "string",
-														"description", "Clé fonctionnelle du projet (pkey).")))
-										.build())
-								.required(List.of("pkey")).build())
+						.description("Liste les projets visibles par l'utilisateur (nom, clé/pkey, "
+								+ "nombre de souscriptions). Utile pour retrouver la clé d'un projet.")
+						.inputSchema(Tool.InputSchema.builder().build()).build(),
+				Tool.builder().name("check_project_health")
+						.description("Diagnostic d'un projet visible : pour chaque souscription, l'outil "
+								+ "(node) associé et son dernier statut connu (UP / DOWN / inconnu). "
+								+ "Paramètre: pkey.")
+						.inputSchema(stringSchema("pkey", "Clé fonctionnelle du projet (pkey)."))
 						.build(),
-				Tool.builder().name("access_footprint")
-						.description("Résume l'empreinte d'accès de l'utilisateur courant : nombre de "
-								+ "projets visibles et outils (nodes) qu'il peut atteindre via ses souscriptions.")
-						.inputSchema(noArgs).build());
+				Tool.builder().name("refresh_subscription")
+						.description("Re-teste EN DIRECT une souscription et renvoie son statut frais "
+								+ "(UP/DOWN) + ses paramètres. À utiliser pour confirmer une panne. "
+								+ "Paramètre: subscriptionId (entier, obtenu via check_project_health).")
+						.inputSchema(stringSchema("subscriptionId", "Identifiant numérique de la souscription."))
+						.build(),
+				Tool.builder().name("get_tool_status")
+						.description("Dernier statut connu d'un outil (node), ex. 'service:prov:aws'. "
+								+ "Paramètre: node (identifiant du node).")
+						.inputSchema(stringSchema("node", "Identifiant du node/outil, ex. service:prov:aws."))
+						.build());
 	}
 
 	/**
@@ -86,12 +95,13 @@ public class AiToolbox {
 		try {
 			return switch (name) {
 			case "list_projects" -> json(listProjects());
-			case "get_project_details" -> json(getProjectDetails(stringArg(input, "pkey")));
-			case "access_footprint" -> json(accessFootprint());
+			case "check_project_health" -> json(checkProjectHealth(stringArg(input, "pkey")));
+			case "refresh_subscription" -> json(refreshSubscription(intArg(input, "subscriptionId")));
+			case "get_tool_status" -> json(toolStatus(stringArg(input, "node")));
 			default -> "{\"error\":\"unknown tool: " + name + "\"}";
 			};
 		} catch (final RuntimeException e) {
-			return "{\"error\":\"" + e.getClass().getSimpleName() + ": " + e.getMessage() + "\"}";
+			return "{\"error\":\"" + e.getClass().getSimpleName() + ": " + String.valueOf(e.getMessage()) + "\"}";
 		}
 	}
 
@@ -100,50 +110,72 @@ public class AiToolbox {
 				.stream().map(row -> (Project) row[0]).toList();
 	}
 
+	private Project visibleProject(final String pkey) {
+		return visibleProjects().stream().filter(p -> p.getPkey().equals(pkey)).findFirst().orElse(null);
+	}
+
 	private List<Map<String, Object>> listProjects() {
 		return visibleProjects().stream().map(p -> {
 			final Map<String, Object> m = new LinkedHashMap<>();
 			m.put("name", p.getName());
 			m.put("pkey", p.getPkey());
-			m.put("description", p.getDescription());
 			m.put("subscriptions", subscriptionRepository.findAllByProject(p.getId()).size());
 			return m;
 		}).toList();
 	}
 
-	private Map<String, Object> getProjectDetails(final String pkey) {
-		final var project = visibleProjects().stream().filter(p -> p.getPkey().equals(pkey)).findFirst()
-				.orElse(null);
+	private Map<String, Object> checkProjectHealth(final String pkey) {
+		final var project = visibleProject(pkey);
 		if (project == null) {
 			return Map.of("error", "Projet introuvable ou non visible: " + pkey);
 		}
+		// Last known status per subscription (from Ligoj STATUS events).
+		final var statuses = subscriptionResource.getStatusByProject(project.getId());
 		final var subscriptions = subscriptionRepository.findAllByProject(project.getId()).stream().map(s -> {
 			final Map<String, Object> m = new LinkedHashMap<>();
 			m.put("subscriptionId", s.getId());
 			m.put("tool", s.getNode().getId());
 			m.put("toolName", s.getNode().getName());
+			final var event = statuses.get(s.getId());
+			m.put("status", event == null ? "unknown" : event.getValue());
 			return m;
 		}).toList();
 		final Map<String, Object> out = new LinkedHashMap<>();
-		out.put("name", project.getName());
+		out.put("project", project.getName());
 		out.put("pkey", project.getPkey());
-		out.put("description", project.getDescription());
 		out.put("subscriptions", subscriptions);
 		return out;
 	}
 
-	private Map<String, Object> accessFootprint() {
-		final var projects = visibleProjects();
-		final var tools = new TreeSet<String>();
-		for (final var p : projects) {
-			subscriptionRepository.findAllByProject(p.getId())
-					.forEach(s -> tools.add(s.getNode().getId()));
+	private Map<String, Object> refreshSubscription(final Integer subscriptionId) {
+		if (subscriptionId == null) {
+			return Map.of("error", "subscriptionId manquant");
 		}
+		// refreshStatus() re-checks the tool live and enforces visibility (checkVisible).
+		final var status = subscriptionResource.refreshStatus(subscriptionId);
 		final Map<String, Object> out = new LinkedHashMap<>();
-		out.put("login", securityHelper.getLogin());
-		out.put("visibleProjects", projects.size());
-		out.put("reachableTools", tools);
+		out.put("subscriptionId", status.getId());
+		out.put("tool", status.getNode());
+		out.put("status", status.getStatus() == null ? "unknown" : status.getStatus().name());
+		out.put("parameters", status.getParameters());
 		return out;
+	}
+
+	private Map<String, Object> toolStatus(final String node) {
+		final NodeStatus status = nodeResource.getNodeStatus(node);
+		final Map<String, Object> out = new LinkedHashMap<>();
+		out.put("node", node);
+		out.put("status", status == null ? "unknown" : status.name());
+		return out;
+	}
+
+	private Tool.InputSchema stringSchema(final String property, final String description) {
+		return Tool.InputSchema.builder()
+				.properties(Tool.InputSchema.Properties.builder()
+						.putAdditionalProperty(property,
+								JsonValue.from(Map.of("type", "string", "description", description)))
+						.build())
+				.required(List.of(property)).build();
 	}
 
 	private String stringArg(final JsonValue input, final String key) {
@@ -152,6 +184,18 @@ public class AiToolbox {
 		}
 		final Object value = input.convert(Map.class).get(key);
 		return value == null ? null : value.toString();
+	}
+
+	private Integer intArg(final JsonValue input, final String key) {
+		final var raw = stringArg(input, key);
+		if (raw == null || raw.isBlank()) {
+			return null;
+		}
+		try {
+			return (int) Double.parseDouble(raw.trim());
+		} catch (final NumberFormatException e) {
+			return null;
+		}
 	}
 
 	private String json(final Object value) {

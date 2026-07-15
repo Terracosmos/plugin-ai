@@ -1,27 +1,27 @@
 export default {
-  nav: { ai: 'AI Assistant' },
+  nav: { ai: 'Support copilot' },
   ai: {
-    title: 'AI Assistant',
-    subtitle: 'Ask about your projects, access and costs — within the limits of your rights.',
+    title: 'Support copilot',
+    subtitle: 'Diagnose failures: failing subscription, tool DOWN, unresponsive service — within the limits of your rights.',
     context: '{n} visible project(s)',
-    empty: 'Pick a card above or ask a question.',
-    placeholder: 'Type your question…  (Enter to send, Shift+Enter for a new line)',
+    empty: 'Pick a diagnosis above or describe your problem.',
+    placeholder: 'Describe the problem…  (Enter to send, Shift+Enter for a new line)',
     error: 'An error occurred while generating the answer.',
     card: {
-      access: {
-        title: 'Access diagnosis',
-        desc: 'Understand who has access to what, and why.',
-        prompt: 'Diagnose my access: which projects and subscriptions can I see, and through which rights?',
+      health: {
+        title: 'Health check',
+        desc: 'See which subscriptions are UP or DOWN.',
+        prompt: 'Run a health check on my projects and flag every failing (DOWN) subscription.',
       },
-      costs: {
-        title: 'Cost estimation',
-        desc: 'Estimate and explain the cloud costs of your projects.',
-        prompt: 'Give me an estimate of the cloud costs of my visible projects and the main spending items.',
+      failure: {
+        title: 'Diagnose a failure',
+        desc: 'Find the cause of a failing subscription.',
+        prompt: 'One of my subscriptions is broken. Help me find which one, re-test it live, and explain the likely cause.',
       },
-      trouble: {
-        title: 'Troubleshooting',
-        desc: 'Identify and resolve an issue on a service.',
-        prompt: 'Help me diagnose an issue on one of my services: where should I start?',
+      tools: {
+        title: 'Tool status',
+        desc: 'Check the state of tools (nodes).',
+        prompt: 'Which tools (nodes) I can see are currently DOWN, and which projects do they impact?',
       },
     },
   },
