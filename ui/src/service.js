@@ -5,7 +5,12 @@
  */
 import { useApi } from '@ligoj/host'
 
-const REST = '/rest/'
+// Ligoj is served under a context base (e.g. `/ligoj/`), both in the Vite dev
+// server and in the production WAR. The plugin bundle is loaded from
+// `<base>/main/ai/vue/index.js`, so we derive the base from our own module URL
+// (going up main/ai/vue/) rather than hardcoding it — bare `/rest/` 404s.
+const APP_BASE = new URL('../../../', import.meta.url).pathname
+const REST = `${APP_BASE}rest/`
 
 /**
  * Projects visible to the current user (socle of the assistant context).
