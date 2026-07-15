@@ -20,9 +20,10 @@ import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-import com.anthropic.core.JsonValue;
-import com.anthropic.models.messages.Tool;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 
 /**
  * Outils <strong>rights-aware</strong> de SUPPORT/EXPLOITATION exposés au modèle (tool use).
@@ -56,43 +57,38 @@ public class AiToolbox {
 	private SecurityHelper securityHelper;
 
 	/**
-	 * Déclaration des outils passée au modèle.
+	 * Déclaration des outils au format API Messages (tableau de {name, description, input_schema}).
 	 *
-	 * @return la liste des {@link Tool}.
+	 * @return le tableau JSON des outils.
 	 */
-	public List<Tool> specs() {
-		return List.of(
-				Tool.builder().name("list_projects")
-						.description("Liste les projets visibles par l'utilisateur (nom, clé/pkey, "
-								+ "nombre de souscriptions). Utile pour retrouver la clé d'un projet.")
-						.inputSchema(Tool.InputSchema.builder().build()).build(),
-				Tool.builder().name("check_project_health")
-						.description("Diagnostic d'un projet visible : pour chaque souscription, l'outil "
-								+ "(node) associé et son dernier statut connu (UP / DOWN / inconnu). "
-								+ "Paramètre: pkey.")
-						.inputSchema(stringSchema("pkey", "Clé fonctionnelle du projet (pkey)."))
-						.build(),
-				Tool.builder().name("refresh_subscription")
-						.description("Re-teste EN DIRECT une souscription et renvoie son statut frais "
-								+ "(UP/DOWN) + ses paramètres. À utiliser pour confirmer une panne. "
-								+ "Paramètre: subscriptionId (entier, obtenu via check_project_health).")
-						.inputSchema(stringSchema("subscriptionId", "Identifiant numérique de la souscription."))
-						.build(),
-				Tool.builder().name("get_tool_status")
-						.description("Dernier statut connu d'un outil (node), ex. 'service:prov:aws'. "
-								+ "Paramètre: node (identifiant du node).")
-						.inputSchema(stringSchema("node", "Identifiant du node/outil, ex. service:prov:aws."))
-						.build());
+	public ArrayNode specs() {
+		final ArrayNode tools = mapper.createArrayNode();
+		tools.add(tool("list_projects",
+				"Liste les projets visibles par l'utilisateur (nom, clé/pkey, nombre de souscriptions). "
+						+ "Utile pour retrouver la clé d'un projet.",
+				null, null));
+		tools.add(tool("check_project_health",
+				"Diagnostic d'un projet visible : pour chaque souscription, l'outil (node) associé et son "
+						+ "dernier statut connu (UP / DOWN / inconnu). Paramètre: pkey.",
+				"pkey", "Clé fonctionnelle du projet (pkey)."));
+		tools.add(tool("refresh_subscription",
+				"Re-teste EN DIRECT une souscription et renvoie son statut frais (UP/DOWN). À utiliser "
+						+ "pour confirmer une panne. Paramètre: subscriptionId (entier, via check_project_health).",
+				"subscriptionId", "Identifiant numérique de la souscription."));
+		tools.add(tool("get_tool_status",
+				"Dernier statut connu d'un outil (node), ex. 'service:prov:aws'. Paramètre: node.",
+				"node", "Identifiant du node/outil, ex. service:prov:aws."));
+		return tools;
 	}
 
 	/**
 	 * Exécute un outil et renvoie un résultat sérialisé (JSON compact) pour le modèle.
 	 *
 	 * @param name  nom de l'outil.
-	 * @param input arguments bruts fournis par le modèle.
+	 * @param input arguments fournis par le modèle (peut être {@code null}).
 	 * @return le résultat, ou un message d'erreur exploitable par le modèle.
 	 */
-	public String execute(final String name, final JsonValue input) {
+	public String execute(final String name, final JsonNode input) {
 		try {
 			return switch (name) {
 			case "list_projects" -> json(listProjects());
@@ -105,6 +101,23 @@ public class AiToolbox {
 			// Return a bounded, sanitized error to the model — never a raw stack/internal detail.
 			return json(Map.of("error", e.getClass().getSimpleName(), "detail", truncate(e.getMessage(), 200)));
 		}
+	}
+
+	private ObjectNode tool(final String name, final String description, final String property,
+			final String propertyDescription) {
+		final ObjectNode tool = mapper.createObjectNode();
+		tool.put("name", name);
+		tool.put("description", description);
+		final ObjectNode schema = tool.putObject("input_schema");
+		schema.put("type", "object");
+		final ObjectNode properties = schema.putObject("properties");
+		if (property != null) {
+			final ObjectNode prop = properties.putObject(property);
+			prop.put("type", "string");
+			prop.put("description", propertyDescription);
+			schema.putArray("required").add(property);
+		}
+		return tool;
 	}
 
 	private List<Project> visibleProjects() {
@@ -160,8 +173,6 @@ public class AiToolbox {
 		out.put("tool", status.getNode());
 		out.put("status", status.getStatus() == null ? "unknown" : status.getStatus().name());
 		// Data minimization: expose only the CONFIGURED PARAMETER NAMES, never their values.
-		// Ligoj already strips secured (secret) parameters; we additionally keep non-secret
-		// values out of the third-party LLM request — the agent only needs to know what is set.
 		final var parameters = status.getParameters();
 		out.put("configuredParameters",
 				parameters == null ? List.of() : new TreeSet<>(parameters.keySet()));
@@ -176,24 +187,14 @@ public class AiToolbox {
 		return out;
 	}
 
-	private Tool.InputSchema stringSchema(final String property, final String description) {
-		return Tool.InputSchema.builder()
-				.properties(Tool.InputSchema.Properties.builder()
-						.putAdditionalProperty(property,
-								JsonValue.from(Map.of("type", "string", "description", description)))
-						.build())
-				.required(List.of(property)).build();
-	}
-
-	private String stringArg(final JsonValue input, final String key) {
-		if (input == null) {
+	private String stringArg(final JsonNode input, final String key) {
+		if (input == null || !input.hasNonNull(key)) {
 			return null;
 		}
-		final Object value = input.convert(Map.class).get(key);
-		return value == null ? null : value.toString();
+		return input.get(key).asText();
 	}
 
-	private Integer intArg(final JsonValue input, final String key) {
+	private Integer intArg(final JsonNode input, final String key) {
 		final var raw = stringArg(input, key);
 		if (raw == null || raw.isBlank()) {
 			return null;

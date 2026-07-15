@@ -23,16 +23,11 @@
 		<url>https://github.com/ligoj/plugin-ai.git</url>
 	</scm>
 
-	<properties>
-		<!-- SDK Anthropic (client Messages API : Anthropic direct / Bedrock / Foundry) -->
-		<anthropic-java.version>2.34.0</anthropic-java.version>
-	</properties>
-
-	<dependencies>
-		<dependency>
-			<groupId>com.anthropic</groupId>
-			<artifactId>anthropic-java</artifactId>
-			<version>${anthropic-java.version}</version>
-		</dependency>
-	</dependencies>
+	<!--
+		No third-party runtime dependency: the Anthropic Messages API is called over raw HTTP
+		(java.net.http.HttpClient, JDK) with Jackson (already provided by the Ligoj core classpath).
+		This keeps the plugin a self-contained single JAR — a Ligoj plugin is loaded as one JAR,
+		its Maven dependencies are NOT resolved at runtime, so bundling a heavy SDK (Kotlin +
+		jackson + httpclient) would break class loading and conflict with the core's own Jackson.
+	-->
 </project>

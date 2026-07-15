@@ -7,18 +7,15 @@ import java.io.IOException;
 import java.io.OutputStreamWriter;
 import java.io.Writer;
 import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
 import java.util.List;
 
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-import com.anthropic.models.messages.ContentBlockParam;
-import com.anthropic.models.messages.Message;
-import com.anthropic.models.messages.MessageCreateParams;
-import com.anthropic.models.messages.MessageParam;
-import com.anthropic.models.messages.ToolResultBlockParam;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 
 import jakarta.ws.rs.Consumes;
 import jakarta.ws.rs.GET;
@@ -32,10 +29,11 @@ import jakarta.ws.rs.core.StreamingOutput;
 /**
  * API REST du plugin AI.
  * <p>
- * Le chat est un <strong>agent</strong> : le modèle dispose d'outils rights-aware
- * ({@link AiToolbox}) qu'il appelle lui-même pour interroger les données Ligoj de l'utilisateur.
- * La boucle exécute les outils, renvoie les résultats au modèle, et streame la réponse finale en
- * SSE. Les étapes d'outillage sont poussées comme événements {@code step} pour une UX transparente.
+ * Le chat est un <strong>agent</strong> : le modèle dispose d'outils rights-aware ({@link AiToolbox})
+ * qu'il appelle lui-même pour interroger l'état réel de la plateforme. La boucle exécute les outils,
+ * renvoie les résultats au modèle, et streame la réponse finale en SSE. Les étapes d'outillage sont
+ * poussées comme événements {@code step} pour une UX transparente. Appels modèle en HTTP brut
+ * ({@link AiClient}), sans SDK.
  */
 @Service
 @Path("/service/ai")
@@ -50,10 +48,7 @@ public class AiResource {
 	private static final int MAX_STEPS = 6;
 
 	@Autowired
-	private AiConfiguration configuration;
-
-	@Autowired
-	private AiClientFactory clientFactory;
+	private AiClient client;
 
 	@Autowired
 	private AiContextService contextService;
@@ -82,40 +77,45 @@ public class AiResource {
 	@Path("chat")
 	@Produces(MediaType.SERVER_SENT_EVENTS)
 	public Response chat(final AiChatRequest request) {
-		final var client = clientFactory.newClient();
 		final var tools = toolbox.specs();
 		final var system = buildSystemPrompt();
 
 		final StreamingOutput stream = output -> {
 			try (var writer = new OutputStreamWriter(output, StandardCharsets.UTF_8)) {
-				final List<MessageParam> history = new ArrayList<>();
-				history.add(MessageParam.builder().role(MessageParam.Role.USER).content(request.message()).build());
+				final ArrayNode messages = client.newArray();
+				messages.add(client.newObject().put("role", "user").put("content", request.message()));
 
 				for (int step = 0; step < MAX_STEPS; step++) {
-					final var builder = MessageCreateParams.builder().model(configuration.getModel())
-							.maxTokens(configuration.getMaxTokens()).system(system).messages(history);
-					tools.forEach(builder::addTool);
-					final Message response = client.messages().create(builder.build());
-					history.add(response.toParam());
+					final JsonNode response = client.createMessage(system, messages, tools);
+					final JsonNode content = response.path("content");
 
-					final var toolUses = response.content().stream().flatMap(b -> b.toolUse().stream()).toList();
+					// Append the assistant turn verbatim (text + tool_use blocks).
+					messages.add(client.newObject().put("role", "assistant").set("content", content));
+
+					final var toolUses = collectToolUses(content);
 					if (toolUses.isEmpty()) {
-						// Réponse finale : on streame les blocs de texte.
-						response.content().stream().flatMap(b -> b.text().stream())
-								.forEach(t -> writeText(writer, t.text()));
+						// Final answer: stream the text blocks.
+						content.forEach(block -> {
+							if ("text".equals(block.path("type").asText())) {
+								writeText(writer, block.path("text").asText());
+							}
+						});
 						return;
 					}
 
-					// Le modèle demande des outils : on les exécute (rights-aware) et on renvoie les résultats.
-					final List<ContentBlockParam> results = new ArrayList<>();
-					for (final var call : toolUses) {
-						writeStep(writer, stepLabel(call.name()));
-						final var result = toolbox.execute(call.name(), call._input());
-						results.add(ContentBlockParam.ofToolResult(ToolResultBlockParam.builder()
-								.toolUseId(call.id()).content(result).build()));
+					// The model requested tools: run them (rights-aware) and return the results.
+					final ArrayNode results = client.newArray();
+					for (final JsonNode call : toolUses) {
+						final var name = call.path("name").asText();
+						writeStep(writer, stepLabel(name));
+						final var result = toolbox.execute(name, call.path("input"));
+						final ObjectNode resultBlock = client.newObject();
+						resultBlock.put("type", "tool_result");
+						resultBlock.put("tool_use_id", call.path("id").asText());
+						resultBlock.put("content", result);
+						results.add(resultBlock);
 					}
-					history.add(MessageParam.builder().role(MessageParam.Role.USER)
-							.contentOfBlockParams(results).build());
+					messages.add(client.newObject().put("role", "user").set("content", results));
 				}
 				writeText(writer, "\n\n_Limite d'étapes atteinte, réponse interrompue._");
 			}
@@ -123,8 +123,18 @@ public class AiResource {
 		return Response.ok(stream).build();
 	}
 
+	private List<JsonNode> collectToolUses(final JsonNode content) {
+		final var toolUses = new java.util.ArrayList<JsonNode>();
+		content.forEach(block -> {
+			if ("tool_use".equals(block.path("type").asText())) {
+				toolUses.add(block);
+			}
+		});
+		return toolUses;
+	}
+
 	/**
-	 * Prompt système : cadre le rôle, impose l'usage des outils et les règles anti-hallucination.
+	 * Prompt système : cadre le rôle support, la méthode de diagnostic et les règles anti-hallucination.
 	 */
 	private String buildSystemPrompt() {
 		return """

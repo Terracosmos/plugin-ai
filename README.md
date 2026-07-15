@@ -9,7 +9,7 @@ en respectant strictement les droits de l'utilisateur connecté (**rights-aware*
 ## État
 
 Squelette (feature `service:ai`). À venir :
-- `AiClientFactory` — client Claude configurable (Anthropic / Bedrock / Foundry).
+- `AiClient` — client Claude configurable (HTTP brut, sans SDK).
 - `AiContextService` — outils rights-aware (projets, souscriptions, diagnose-access, coûts).
 - Serveur MCP exposant ces outils.
 - `AiResource` — endpoints REST (`/service/ai/chat` streamé, cartes).
@@ -18,7 +18,10 @@ Squelette (feature `service:ai`). À venir :
 ## Architecture
 
 Backend : module Maven (parent `org.ligoj.api:plugin-parent`), `@Service` + JAX-RS.
-Dépendance : `com.anthropic:anthropic-java` (SDK Messages API multi-backend).
+**Zéro dépendance externe** : l'API Messages de Claude est appelée en HTTP brut
+(`java.net.http.HttpClient`, JDK) avec le Jackson déjà fourni par le socle Ligoj — un plugin
+Ligoj est chargé comme un jar unique sans résolution de ses dépendances, donc embarquer un SDK
+lourd casserait le chargement.
 
 ## Build
 

@@ -11,7 +11,7 @@
 > outils), avec les étapes d'outillage affichées en direct pour la transparence.
 >
 > Statut : **socle agentique vérifié** — backend compile (`mvn compile`, `BUILD SUCCESS` contre le
-> vrai SDK `anthropic-java` + le vrai socle Ligoj), UI build (`vite build`), câblage hôte en place.
+> vrai socle Ligoj, appel API en HTTP brut), UI build (`vite build`), câblage hôte en place.
 > Prochaines briques : serveur MCP, outil coûts (via plugin-prov), actions.
 
 ---
@@ -54,11 +54,11 @@ dans le contexte du modèle passe par les requêtes de visibilité déjà en pla
 │     │      list_projects · check_project_health · refresh_subscr.  │
 │     │      · get_tool_status (statut/visibilité Ligoj, par login)  │
 │     ├─ AiContextService  ← contexte projets (pour l'UI)            │
-│     ├─ AiClientFactory   ← construit le client selon le provider   │
+│     ├─ AiClient          ← client HTTP brut (JDK) de l'API Messages│
 │     └─ AiConfiguration   ← lit la config (ConfigurationResource)   │
 │  AiPluginResource   FeaturePlugin "service:ai" + node.csv          │
 └────────┼───────────────────────────────────────────────────────────┘
-         │  SDK anthropic-java (Messages API, tool use, streaming)
+         │  HTTP brut (java.net.http, JDK) — API Messages, tool use  
 ┌────────▼───────────────────────────────────────────────────────────┐
 │  Modèle Claude — Anthropic direct, passerelle, Bedrock ou Foundry  │
 └─────────────────────────────────────────────────────────────────────┘
@@ -75,14 +75,14 @@ s'insère dans les mécanismes existants (PluginsClassLoader, registry front, i1
 
 ```
 plugin-ai/
-├── pom.xml                        # module Maven, parent plugin-parent 4.3.2, dép anthropic-java
+├── pom.xml                        # module Maven, parent plugin-parent 4.3.2, ZÉRO dép externe
 ├── README.md
 ├── docs/plugin-ai.md              # ce document
 ├── src/main/
 │   ├── java/org/ligoj/app/plugin/ai/
 │   │   ├── AiPluginResource.java  # FeaturePlugin "service:ai" (+ node.csv)
 │   │   ├── AiConfiguration.java   # config multi-provider (secrets via ConfigurationResource)
-│   │   ├── AiClientFactory.java   # fabrique le client Claude selon le provider
+│   │   ├── AiClient.java          # client HTTP brut de l'API Messages (JDK HttpClient)
 │   │   ├── AiToolbox.java         # OUTILS rights-aware appelés par l'agent (tool use)
 │   │   ├── AiContextService.java  # contexte RIGHTS-AWARE (projets visibles, pour l'UI)
 │   │   ├── AiChatRequest.java     # DTO de requête chat
@@ -123,8 +123,8 @@ Réglage via l'écran **Système → Configuration** de Ligoj, ou par l'API
 - **`anthropic`** *(implémenté)* — appel direct à l'API Messages. Un `base-url` surchargé permet de
   viser une **passerelle d'entreprise** compatible Messages API (proxy, gateway interne).
 - **`bedrock` / `foundry`** *(point d'extension)* — le point de configuration est en place ;
-  l'implémentation native requiert les artefacts dédiés `anthropic-java-bedrock` /
-  `anthropic-java-foundry` et un branchement dans `AiClientFactory` (une seule méthode à ajouter).
+  la signature de requête diffère ; un branchement dans `AiClient` reste à ajouter (le point de
+  configuration `provider` est déjà en place).
 
 ---
 
@@ -179,7 +179,7 @@ checks live des `ToolPlugin`), donc l'agent voit exactement l'état que l'UI aff
 | **Rights-aware** | `AiToolbox` et `AiContextService` filtrent par `securityHelper.getLogin()` via le JPQL de visibilité Ligoj (`findAllLight`, `getStatusByProject`, `refreshStatus`→`checkVisible`, `getNodeStatus`). Même les outils que l'agent appelle lui-même n'accèdent qu'à ce que l'utilisateur peut voir. |
 | **Secrets non exposés** | Clé d'API chiffrée (`ConfigurationResource`), jamais renvoyée au front. Les paramètres `secured` (mots de passe/clés d'outils) sont déjà exclus par Ligoj (`getNonSecuredParameters`). |
 | **Minimisation vers le LLM** | `refresh_subscription` ne renvoie que les **noms** de paramètres configurés, jamais leurs valeurs — même non-secrètes, elles ne partent pas vers l'API tierce. |
-| **TLS obligatoire** | Si `service:ai:base-url` est défini, `AiClientFactory` **refuse un endpoint non-`https://`** : la clé d'API ne peut pas transiter en clair. |
+| **TLS obligatoire** | Si `service:ai:base-url` est défini, `AiClient` **refuse un endpoint non-`https://`** : la clé d'API ne peut pas transiter en clair. |
 | **Anti prompt-injection** | Les résultats d'outils et les textes issus des données (noms/descriptions de projets…) sont cadrés comme **données, pas instructions** dans le prompt système ; toute consigne embarquée est ignorée. Défense en profondeur : même « injecté », l'agent ne peut pas dépasser les droits de l'utilisateur (garantis côté serveur). |
 | **Erreurs sanitizées** | Les exceptions renvoyées au modèle sont bornées (type + message tronqué à 200 car.), jamais de stack/détail interne brut. |
 | **Boucle bornée** | `MAX_STEPS = 6` aller-retours modèle↔outils ; message ≤ 4000 car. (`@Size`) ; `max-tokens` plafonné → pas de boucle infinie ni d'explosion de coûts. |
@@ -227,10 +227,11 @@ l'entrée « Assistant IA » apparaît dans la barre latérale pour tout utilisa
 
 ## 8. Vérifications effectuées
 
-- `mvn compile` (plugin-ai) : **BUILD SUCCESS** — validé contre le vrai socle Ligoj
+- `mvn package` (plugin-ai) : **BUILD SUCCESS** — validé contre le vrai socle Ligoj
   (`plugin-parent 4.3.2`, `ProjectRepository`, `SubscriptionRepository`, `SecurityHelper`,
-  `ConfigurationResource`) et le vrai SDK `com.anthropic:anthropic-java:2.34.0` (tool use :
-  `Tool`/`ToolResultBlockParam`/`Message.toParam()`, modèle configurable, streaming).
+  `ConfigurationResource`). **Jar auto-suffisant** (~28 Ko, UI incluse, AUCUNE dépendance
+  externe) : l'API Messages est appelée en HTTP brut (`java.net.http`) + Jackson du socle.
+  → charge proprement dans app-api (un plugin Ligoj = un jar unique, deps non résolues au runtime).
 - `vite build` (ui) : **OK** — bundle ~11 Ko, dépendances partagées (`vue`, `vuetify`…) externalisées.
 
 Non encore testé de bout en bout dans une instance en fonctionnement (nécessite une clé d'API et un
