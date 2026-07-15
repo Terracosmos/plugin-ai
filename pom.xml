@@ -1,0 +1,38 @@
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+	xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+	xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+	<modelVersion>4.0.0</modelVersion>
+	<parent>
+		<groupId>org.ligoj.api</groupId>
+		<artifactId>plugin-parent</artifactId>
+		<version>4.3.2</version>
+		<relativePath />
+	</parent>
+
+	<groupId>org.ligoj.plugin</groupId>
+	<artifactId>plugin-ai</artifactId>
+	<version>0.0.1-SNAPSHOT</version>
+	<packaging>jar</packaging>
+	<name>Ligoj - Plugin AI</name>
+	<description>Assistant IA branché sur le contexte Ligoj via un serveur MCP (rights-aware).</description>
+	<url>https://github.com/ligoj/plugin-ai</url>
+
+	<scm>
+		<connection>scm:git:https://github.com/ligoj/plugin-ai</connection>
+		<developerConnection>scm:git:https://github.com/ligoj/plugin-ai</developerConnection>
+		<url>https://github.com/ligoj/plugin-ai.git</url>
+	</scm>
+
+	<properties>
+		<!-- SDK Anthropic (client Messages API : Anthropic direct / Bedrock / Foundry) -->
+		<anthropic-java.version>2.34.0</anthropic-java.version>
+	</properties>
+
+	<dependencies>
+		<dependency>
+			<groupId>com.anthropic</groupId>
+			<artifactId>anthropic-java</artifactId>
+			<version>${anthropic-java.version}</version>
+		</dependency>
+	</dependencies>
+</project>
