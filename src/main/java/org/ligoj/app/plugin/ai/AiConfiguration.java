@@ -39,6 +39,16 @@ public class AiConfiguration {
 	public static final String DEFAULT_PROVIDER = "anthropic";
 
 	/**
+	 * Région AWS par défaut (Bedrock).
+	 */
+	public static final String DEFAULT_REGION = "eu-central-1";
+
+	/**
+	 * Modèle Bedrock par défaut : inference profile cross-region EU, Haiku 4.5.
+	 */
+	public static final String DEFAULT_BEDROCK_MODEL = "eu.anthropic.claude-haiku-4-5-20251001-v1:0";
+
+	/**
 	 * Plafond de tokens en sortie par défaut.
 	 */
 	public static final long DEFAULT_MAX_TOKENS = 4096L;
@@ -79,5 +89,40 @@ public class AiConfiguration {
 	 */
 	public long getMaxTokens() {
 		return configuration.get(PREFIX + "max-tokens", (int) DEFAULT_MAX_TOKENS);
+	}
+
+	/**
+	 * @return l'identifiant du modèle Bedrock (inference profile), défaut Haiku 4.5 EU.
+	 */
+	public String getBedrockModel() {
+		return configuration.get(PREFIX + "model", DEFAULT_BEDROCK_MODEL);
+	}
+
+	/**
+	 * @return la région AWS (Bedrock).
+	 */
+	public String getRegion() {
+		return configuration.get(PREFIX + "region", DEFAULT_REGION);
+	}
+
+	/**
+	 * @return la clé d'accès AWS (ou {@code null}) — déclenche l'auth SigV4.
+	 */
+	public String getAwsAccessKey() {
+		return configuration.get(PREFIX + "aws-access-key", (String) null);
+	}
+
+	/**
+	 * @return la clé secrète AWS (ou {@code null}).
+	 */
+	public String getAwsSecretKey() {
+		return configuration.get(PREFIX + "aws-secret-key", (String) null);
+	}
+
+	/**
+	 * @return le jeton de session AWS pour des identifiants temporaires/SSO (ou {@code null}).
+	 */
+	public String getAwsSessionToken() {
+		return configuration.get(PREFIX + "aws-session-token", (String) null);
 	}
 }

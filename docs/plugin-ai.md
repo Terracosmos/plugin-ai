@@ -109,11 +109,15 @@ Toutes les clés vivent dans la **configuration applicative Ligoj** (`Configurat
 
 | Clé | Défaut | Rôle |
 |---|---|---|
-| `service:ai:provider` | `anthropic` | `anthropic` (direct), `bedrock`, `foundry` |
-| `service:ai:model` | `claude-opus-4-8` | Identifiant du modèle |
-| `service:ai:api-key` | — | Secret d'authentification (**chiffré**) |
-| `service:ai:base-url` | — | Endpoint HTTP surchargé (passerelle/proxy/self-hosted) |
+| `service:ai:provider` | `anthropic` | `anthropic` (API directe) ou `bedrock` (Amazon Bedrock) |
+| `service:ai:model` | `claude-opus-4-8` (anthropic) / `eu.anthropic.claude-haiku-4-5-20251001-v1:0` (bedrock) | Identifiant du modèle / inference profile |
+| `service:ai:api-key` | — | Clé Anthropic **ou** clé API Bedrock (bearer) — **chiffré** |
+| `service:ai:base-url` | — | *(anthropic)* Endpoint HTTP surchargé (passerelle/proxy) |
 | `service:ai:max-tokens` | `4096` | Plafond de tokens en sortie |
+| `service:ai:region` | `eu-central-1` | *(bedrock)* Région AWS |
+| `service:ai:aws-access-key` | — | *(bedrock, SigV4)* Clé d'accès AWS |
+| `service:ai:aws-secret-key` | — | *(bedrock, SigV4)* Clé secrète AWS — **chiffré** |
+| `service:ai:aws-session-token` | — | *(bedrock, SigV4)* Jeton de session (creds temporaires/SSO) — **chiffré** |
 
 Réglage via l'écran **Système → Configuration** de Ligoj, ou par l'API
 `PUT /rest/system/configuration`.
@@ -122,9 +126,14 @@ Réglage via l'écran **Système → Configuration** de Ligoj, ou par l'API
 
 - **`anthropic`** *(implémenté)* — appel direct à l'API Messages. Un `base-url` surchargé permet de
   viser une **passerelle d'entreprise** compatible Messages API (proxy, gateway interne).
-- **`bedrock` / `foundry`** *(point d'extension)* — le point de configuration est en place ;
-  la signature de requête diffère ; un branchement dans `AiClient` reste à ajouter (le point de
-  configuration `provider` est déjà en place).
+- **`bedrock`** *(implémenté)* — Amazon Bedrock `InvokeModel` (`bedrock-runtime.<region>.amazonaws.com`),
+  sans SDK AWS (SigV4 fait main, validé sur le vecteur AWS `get-vanilla`). **Deux modes d'auth**,
+  choisis automatiquement :
+  - **SigV4** si `aws-access-key`/`aws-secret-key` sont configurés (+ `aws-session-token` pour des
+    identifiants temporaires/SSO). Service `bedrock`, région `region`.
+  - **Bearer** si seule `api-key` est fournie (= clé API Bedrock).
+  Le modèle est un **inference profile** cross-region (défaut Haiku 4.5 EU). Prérequis : activer
+  l'accès au modèle dans la console Bedrock (Model access) pour la région visée.
 
 ---
 
