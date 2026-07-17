@@ -10,6 +10,7 @@
 import { ref, onMounted, nextTick, computed } from 'vue'
 import { useI18nStore } from '@ligoj/host'
 import service from './service.js'
+import { renderMarkdown } from './markdown.js'
 
 const i18n = useI18nStore()
 const t = (k, ...a) => i18n.t(k, ...a)
@@ -46,6 +47,29 @@ function runCard(card) {
   send(t(card.promptKey), card.type)
 }
 
+/*
+ * Typewriter: the backend sends the answer in large chunks (non-stream model
+ * calls — the fast path on Ollama); the UI drains them progressively so the
+ * text still writes itself word-by-word, without adding meaningful delay.
+ */
+const TYPE_INTERVAL_MS = 16
+const TYPE_CHARS_PER_TICK = 7 // ~440 chars/s
+
+function drainTyped(assistant, state) {
+  if (state.timer) return
+  state.timer = setInterval(() => {
+    if (state.queue.length) {
+      assistant.text += state.queue.slice(0, TYPE_CHARS_PER_TICK)
+      state.queue = state.queue.slice(TYPE_CHARS_PER_TICK)
+      scrollToEnd()
+    } else if (state.closed) {
+      clearInterval(state.timer)
+      state.timer = null
+      streaming.value = false
+    }
+  }, TYPE_INTERVAL_MS)
+}
+
 async function send(message, cardType = null) {
   const text = (message ?? draft.value).trim()
   if (!text || streaming.value) return
@@ -56,6 +80,7 @@ async function send(message, cardType = null) {
   streaming.value = true
   await scrollToEnd()
 
+  const typed = { queue: '', timer: null, closed: false }
   abort = new AbortController()
   try {
     await service.streamChat(
@@ -63,14 +88,18 @@ async function send(message, cardType = null) {
       {
         signal: abort.signal,
         onStep: (label) => { assistant.steps.push(label); scrollToEnd() },
-        onToken: (chunk) => { assistant.text += chunk; scrollToEnd() },
+        onToken: (chunk) => { typed.queue += chunk; drainTyped(assistant, typed) },
       },
     )
   } catch (e) {
-    if (e.name !== 'AbortError') assistant.text += `\n\n_${t('ai.error')}_`
+    if (e.name !== 'AbortError') typed.queue += `\n\n_${t('ai.error')}_`
   } finally {
-    streaming.value = false
+    typed.closed = true
     abort = null
+    if (!typed.timer) {
+      // Nothing queued (e.g. immediate error): release the composer now.
+      streaming.value = false
+    }
   }
 }
 
@@ -131,7 +160,9 @@ function onKeydown(e) {
               <span>{{ s }}</span>
             </div>
           </div>
-          <span v-if="m.text" class="ai__text">{{ m.text }}</span>
+          <!-- Assistant: Markdown subset, escaped-then-rendered in markdown.js (safe v-html). -->
+          <div v-if="m.text && m.role === 'assistant'" class="ai__text ai__md" v-html="renderMarkdown(m.text)"></div>
+          <span v-else-if="m.text" class="ai__text">{{ m.text }}</span>
           <span v-else-if="!m.steps || !m.steps.length" class="ai__typing"><i></i><i></i><i></i></span>
         </div>
         <div v-if="m.role === 'user'" class="ai__avatar ai__avatar--me"><v-icon size="15" color="white">mdi-account</v-icon></div>
@@ -253,6 +284,33 @@ function onKeydown(e) {
   background: var(--accent); color: #fff; border-bottom-right-radius: 5px;
 }
 .ai__text { white-space: pre-wrap; }
+
+/* Rendered Markdown (assistant bubbles) — sober typography, chat-bubble scale. */
+.ai__md { white-space: normal; }
+.ai__md :deep(p) { margin: 0 0 7px; }
+.ai__md :deep(p:last-child) { margin-bottom: 0; }
+.ai__md :deep(.md-h) { font-weight: 700; margin: 12px 0 6px; color: var(--ink); }
+.ai__md :deep(.md-h:first-child) { margin-top: 0; }
+.ai__md :deep(.md-h1), .ai__md :deep(.md-h2) { font-size: 1.02rem; }
+.ai__md :deep(.md-h3) { font-size: .97rem; }
+.ai__md :deep(.md-h4) { font-size: .92rem; color: var(--ink-2); }
+.ai__md :deep(ul), .ai__md :deep(ol) { margin: 0 0 7px; padding-left: 1.25em; }
+.ai__md :deep(li) { margin: 3px 0; }
+.ai__md :deep(code) {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .84em;
+  padding: 1px 6px; border-radius: 6px;
+  background: rgba(var(--v-theme-on-surface), .06);
+  border: 1px solid rgba(var(--v-theme-on-surface), .08);
+}
+.ai__md :deep(pre) {
+  margin: 7px 0; padding: 11px 13px; border-radius: 10px; overflow-x: auto;
+  background: rgba(var(--v-theme-on-surface), .05);
+  border: 1px solid rgba(var(--v-theme-on-surface), .08);
+}
+.ai__md :deep(pre code) { padding: 0; border: none; background: none; white-space: pre; }
+.ai__md :deep(hr) { border: none; border-top: 1px solid rgba(var(--v-theme-on-surface), .10); margin: 11px 0; }
+.ai__md :deep(a) { color: var(--accent); text-decoration: none; }
+.ai__md :deep(a:hover) { text-decoration: underline; }
 .ai__steps { display: flex; flex-direction: column; gap: 4px; margin-bottom: 7px; }
 .ai__step { display: flex; align-items: center; gap: 7px; font-size: .8rem; color: var(--ink-3); }
 .ai__step .v-icon { color: #12b76a; }
