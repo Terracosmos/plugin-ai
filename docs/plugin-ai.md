@@ -1,7 +1,8 @@
 # Plugin AI pour Ligoj — Documentation
 
 > Assistant IA intégré à Ligoj, **rights-aware** (respecte les droits de l'utilisateur connecté),
-> multi-fournisseur (Anthropic / passerelle / Bedrock / Foundry), avec un chat **agentique streamé**.
+> **100 % local** (serveur d'inférence auto-hébergé OpenAI-compatible : Ollama, vLLM, LM Studio…),
+> avec un chat **agentique streamé**. Aucune donnée ne quitte la plateforme.
 >
 > Positionnement : **copilote de support / exploitation**. Il aide à diagnostiquer les problèmes
 > opérationnels — souscription en échec, outil (node) DOWN, service qui ne répond plus.
@@ -52,15 +53,18 @@ dans le contexte du modèle passe par les requêtes de visibilité déjà en pla
 │     │   modèle ⇄ outils jusqu'à la réponse finale                  │
 │     ├─ AiToolbox         ← OUTILS rights-aware appelés par le modèle│
 │     │      list_projects · check_project_health · refresh_subscr.  │
+│     │      · get_subscription_history · get_task_status            │
 │     │      · get_tool_status (statut/visibilité Ligoj, par login)  │
 │     ├─ AiContextService  ← contexte projets (pour l'UI)            │
 │     ├─ AiClient          ← client HTTP brut (JDK) de l'API Messages│
 │     └─ AiConfiguration   ← lit la config (ConfigurationResource)   │
 │  AiPluginResource   FeaturePlugin "service:ai" + node.csv          │
 └────────┼───────────────────────────────────────────────────────────┘
-         │  HTTP brut (java.net.http, JDK) — API Messages, tool use  
+         │  HTTP brut (java.net.http, JDK) — /v1/chat/completions, tool use
 ┌────────▼───────────────────────────────────────────────────────────┐
-│  Modèle Claude — Anthropic direct, passerelle, Bedrock ou Foundry  │
+│  Serveur d'inférence LOCAL OpenAI-compatible                       │
+│  Ollama (défaut, localhost:11434 ou conteneur "ollama") · vLLM ·   │
+│  LM Studio · llama.cpp server · passerelle d'entreprise            │
 └─────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -81,8 +85,8 @@ plugin-ai/
 ├── src/main/
 │   ├── java/org/ligoj/app/plugin/ai/
 │   │   ├── AiPluginResource.java  # FeaturePlugin "service:ai" (+ node.csv)
-│   │   ├── AiConfiguration.java   # config multi-provider (secrets via ConfigurationResource)
-│   │   ├── AiClient.java          # client HTTP brut de l'API Messages (JDK HttpClient)
+│   │   ├── AiConfiguration.java   # config local-first (secrets via ConfigurationResource)
+│   │   ├── AiClient.java          # client HTTP brut OpenAI-compatible (JDK HttpClient)
 │   │   ├── AiToolbox.java         # OUTILS rights-aware appelés par l'agent (tool use)
 │   │   ├── AiContextService.java  # contexte RIGHTS-AWARE (projets visibles, pour l'UI)
 │   │   ├── AiChatRequest.java     # DTO de requête chat
@@ -109,31 +113,42 @@ Toutes les clés vivent dans la **configuration applicative Ligoj** (`Configurat
 
 | Clé | Défaut | Rôle |
 |---|---|---|
-| `service:ai:provider` | `anthropic` | `anthropic` (API directe) ou `bedrock` (Amazon Bedrock) |
-| `service:ai:model` | `claude-opus-4-8` (anthropic) / `eu.anthropic.claude-haiku-4-5-20251001-v1:0` (bedrock) | Identifiant du modèle / inference profile |
-| `service:ai:api-key` | — | Clé Anthropic **ou** clé API Bedrock (bearer) — **chiffré** |
-| `service:ai:base-url` | — | *(anthropic)* Endpoint HTTP surchargé (passerelle/proxy) |
+| `service:ai:base-url` | `http://localhost:11434` | Endpoint du serveur d'inférence OpenAI-compatible. Conteneur : `http://ollama:11434` |
+| `service:ai:model` | `qwen3:30b-instruct` | Identifiant du modèle. **Tool calling requis, et modèle NON-thinking requis** (voir « Choix du modèle ») |
+| `service:ai:api-key` | — | Jeton Bearer **optionnel** (passerelle authentifiée) — **chiffré**. Inutile pour Ollama local |
 | `service:ai:max-tokens` | `4096` | Plafond de tokens en sortie |
-| `service:ai:region` | `eu-central-1` | *(bedrock)* Région AWS |
-| `service:ai:aws-access-key` | — | *(bedrock, SigV4)* Clé d'accès AWS |
-| `service:ai:aws-secret-key` | — | *(bedrock, SigV4)* Clé secrète AWS — **chiffré** |
-| `service:ai:aws-session-token` | — | *(bedrock, SigV4)* Jeton de session (creds temporaires/SSO) — **chiffré** |
+| `service:ai:reasoning-effort` | `none` | Effort de raisonnement (modèles « thinking ») : `none` = aucune génération de réflexion, tours d'agent x3-5 plus rapides, tool calling fiable. Vide = paramètre non envoyé (passerelle stricte). Honoré par Ollama en non-stream uniquement — d'où des appels non streamés |
 
 Réglage via l'écran **Système → Configuration** de Ligoj, ou par l'API
-`PUT /rest/system/configuration`.
+`PUT /rest/system/configuration`. Avec un Ollama local sur le port par défaut, **aucune
+configuration n'est requise** : les défauts suffisent.
 
-### Fournisseurs
+### Serveur d'inférence
 
-- **`anthropic`** *(implémenté)* — appel direct à l'API Messages. Un `base-url` surchargé permet de
-  viser une **passerelle d'entreprise** compatible Messages API (proxy, gateway interne).
-- **`bedrock`** *(implémenté)* — Amazon Bedrock `InvokeModel` (`bedrock-runtime.<region>.amazonaws.com`),
-  sans SDK AWS (SigV4 fait main, validé sur le vecteur AWS `get-vanilla`). **Deux modes d'auth**,
-  choisis automatiquement :
-  - **SigV4** si `aws-access-key`/`aws-secret-key` sont configurés (+ `aws-session-token` pour des
-    identifiants temporaires/SSO). Service `bedrock`, région `region`.
-  - **Bearer** si seule `api-key` est fournie (= clé API Bedrock).
-  Le modèle est un **inference profile** cross-region (défaut Haiku 4.5 EU). Prérequis : activer
-  l'accès au modèle dans la console Bedrock (Model access) pour la région visée.
+Le plugin parle le protocole **OpenAI chat completions** (`POST /v1/chat/completions`, tool
+calling) : une seule implémentation couvre **Ollama** (défaut), **vLLM**, **LM Studio**,
+**llama.cpp server** et les passerelles d'entreprise (LiteLLM…).
+
+- **Dev (macOS)** : `brew install ollama && brew services start ollama && ollama pull qwen3:14b`.
+  Docker sur macOS n'a pas accès au GPU Apple (pas de passthrough Metal) → en local, préférer
+  Ollama natif.
+- **Production (stack Docker Ligoj)** : couche compose optionnelle `compose-ai.yml` du dépôt hôte —
+  service `ollama` sur le réseau interne + init one-shot qui pré-télécharge le modèle
+  (`LIGOJ_AI_MODEL`). GPU NVIDIA via le bloc `deploy` commenté. Les postes DSI n'installent rien :
+  l'inférence vit dans la stack serveur.
+- **Choix du modèle — deux exigences** : bon **tool calling** (arguments `subscriptionId`, `pkey` à
+  respecter) et surtout **modèle NON-thinking**. Verdict du banc d'essai du 17/07/2026 (M1 Max) :
+
+  | Modèle | Tour d'outil (chaud) | Synthèse | Verdict |
+  |---|---|---|---|
+  | `qwen3:30b-instruct` *(défaut)* | ~1 s | ~2 s, français sobre | **Recommandé** — MoE non-thinking |
+  | `mistral-small3.2` | ~9 s | ~19 s, propre | Correct mais dense = lent |
+  | `qwen3:14b` / `qwen3:30b-a3b` (thinking) | 3-7 s | **polluée** | À éviter : privés de leur bloc `<think>`, ils « pensent à voix haute » en anglais dans la réponse finale, et aucun paramètre Ollama ne l'empêche proprement |
+- **Latence — réglages serveur Ollama qui changent tout** (appliqués dans `compose-ai.yml`) :
+  `OLLAMA_KEEP_ALIVE=-1` (modèle maintenu en mémoire : sans lui, ~19 s de rechargement après 5 min
+  d'inactivité) et `OLLAMA_CONTEXT_LENGTH=16384` (sans lui, Ollama alloue le contexte maximal du
+  modèle — 256k → 44 Go et chargement lent ; 16k suffit largement à la boucle d'agent → 19 Go,
+  chargement ~3 s). Côté plugin, `reasoning-effort=none` supprime les tokens de réflexion.
 
 ---
 
@@ -161,8 +176,16 @@ Réponse : flux **Server-Sent Events** (`text/event-stream`) avec **deux types d
 
 Côté serveur, `AiResource` exécute la boucle : le modèle décide quels outils appeler (`AiToolbox`),
 le backend les exécute, renvoie les résultats au modèle, et recommence jusqu'à la réponse finale
-(borné par `MAX_STEPS = 6`). Le prompt système impose l'**usage des outils** et des règles
+(borné par `MAX_STEPS = 8`). Le prompt système impose l'**usage des outils** et des règles
 **anti-hallucination** (ne jamais inventer projet/coût/droit, ne pas divulguer de secret).
+
+**Affichage progressif** : les appels modèle sont **non streamés à dessein** — sur Ollama 0.32,
+seul ce mode honore `reasoning_effort=none` (zéro token de réflexion, tours x3-5 plus rapides) ;
+en streaming, le raisonnement fuit dans le contenu (`reasoning_effort` ignoré) ou reste généré en
+silence (`think:false`). L'effet **mot à mot** est rendu côté UI (machine à écrire ~440 car./s,
+sans délai perceptible ajouté) : latence totale minimale ET sensation de flux. Si Ollama corrige
+le streaming + no-think, un vrai streaming serveur (implémenté puis retiré le 17/07/2026) peut
+être rétabli.
 
 ### Outils rights-aware (`AiToolbox`)
 Ce que l'agent peut appeler ; chaque outil est scopé au login courant.
@@ -171,7 +194,9 @@ Ce que l'agent peut appeler ; chaque outil est scopé au login courant.
 |---|---|---|---|
 | `list_projects` | — | Projets visibles (nom, pkey, #souscriptions) | `ProjectRepository.findAllLight` |
 | `check_project_health` | `pkey` | Statut UP/DOWN de chaque souscription d'un projet | `SubscriptionResource.getStatusByProject` |
-| `refresh_subscription` | `subscriptionId` | **Re-test live** d'une souscription : statut frais + paramètres | `SubscriptionResource.refreshStatus` (gate `checkVisible`) |
+| `refresh_subscription` | `subscriptionId` | **Re-test live** : statut frais **+ `rootCause`** (chaîne d'exceptions du `ToolPlugin`, caviardée) en cas d'échec | Appel direct `ToolPlugin.checkSubscriptionStatus` (gate `checkVisible`) — le core avale l'exception, pas nous |
+| `get_subscription_history` | `subscriptionId` | Transitions UP/DOWN datées (20 max) : depuis quand, intermittence | Events `EventType.STATUS` (JPQL, gate `checkVisible`) |
+| `get_task_status` | `subscriptionId` | Dernière tâche longue : auteur, début/fin, running/done/failed | `LongTaskRunnerSubscription.getTaskInternal` via locator (gate `checkVisible`) |
 | `get_tool_status` | `node` | Dernier statut connu d'un outil | `NodeResource.getNodeStatus` |
 
 Ces outils **réutilisent les mécanismes de statut existants** de Ligoj (events `EventType.STATUS`,
@@ -187,11 +212,12 @@ checks live des `ToolPlugin`), donc l'agent voit exactement l'état que l'UI aff
 | **Authentification** | Ligoj est *deny-by-default* (`SecurityConfiguration` + `AuthorizingFilter`) : `/rest/service/ai/**` n'est pas dans la liste blanche publique → tout appel exige une session authentifiée. |
 | **Rights-aware** | `AiToolbox` et `AiContextService` filtrent par `securityHelper.getLogin()` via le JPQL de visibilité Ligoj (`findAllLight`, `getStatusByProject`, `refreshStatus`→`checkVisible`, `getNodeStatus`). Même les outils que l'agent appelle lui-même n'accèdent qu'à ce que l'utilisateur peut voir. |
 | **Secrets non exposés** | Clé d'API chiffrée (`ConfigurationResource`), jamais renvoyée au front. Les paramètres `secured` (mots de passe/clés d'outils) sont déjà exclus par Ligoj (`getNonSecuredParameters`). |
-| **Minimisation vers le LLM** | `refresh_subscription` ne renvoie que les **noms** de paramètres configurés, jamais leurs valeurs — même non-secrètes, elles ne partent pas vers l'API tierce. |
-| **TLS obligatoire** | Si `service:ai:base-url` est défini, `AiClient` **refuse un endpoint non-`https://`** : la clé d'API ne peut pas transiter en clair. |
+| **Minimisation vers le LLM** | `refresh_subscription` ne renvoie que les **noms** de paramètres configurés, jamais leurs valeurs — même non-secrètes, elles ne partent pas vers l'API tierce. Les messages d'erreur (`rootCause`) sont **caviardés** : toute valeur de paramètre `secured` (mot de passe, clé) y est remplacée par `•••` avant envoi. |
+| **Le diagnostic ne quitte pas le SI** | Le modèle est **auto-hébergé** (Ollama local ou conteneur de la stack) : ni les statuts, ni les erreurs, ni les noms de projets ne partent vers un cloud tiers. |
+| **TLS si secret** | Si un `api-key` (Bearer) est configuré, `AiClient` **refuse un endpoint `http://` non-loopback** : un jeton ne transite jamais en clair hors machine. Sans jeton (Ollama local/conteneur), http interne autorisé. |
 | **Anti prompt-injection** | Les résultats d'outils et les textes issus des données (noms/descriptions de projets…) sont cadrés comme **données, pas instructions** dans le prompt système ; toute consigne embarquée est ignorée. Défense en profondeur : même « injecté », l'agent ne peut pas dépasser les droits de l'utilisateur (garantis côté serveur). |
 | **Erreurs sanitizées** | Les exceptions renvoyées au modèle sont bornées (type + message tronqué à 200 car.), jamais de stack/détail interne brut. |
-| **Boucle bornée** | `MAX_STEPS = 6` aller-retours modèle↔outils ; message ≤ 4000 car. (`@Size`) ; `max-tokens` plafonné → pas de boucle infinie ni d'explosion de coûts. |
+| **Boucle bornée** | `MAX_STEPS = 8` aller-retours modèle↔outils ; message ≤ 4000 car. (`@Size`) ; `max-tokens` plafonné → pas de boucle infinie ni d'explosion de coûts. |
 | **Read-only** | Aucun outil mutant. Toute action d'écriture viendra derrière confirmation explicite (P3). |
 | **XSS** | La réponse est rendue par interpolation Vue (`{{ }}`, échappée), pas de `v-html`. |
 
@@ -252,8 +278,8 @@ backend démarré).
 
 | Phase | Contenu |
 |---|---|
-| **P0 — Copilote de support** *(fait)* | Feature, config multi-provider, **boucle d'agent + outils de diagnostic rights-aware** (`list_projects`, `check_project_health`, `refresh_subscription`, `get_tool_status`), chat streamé avec étapes d'outillage visibles, UI cartes+chat, câblage hôte, **passe de durcissement cybersécurité** (voir §6). |
-| **P1 — Vrai mode « bug » (priorité)** | Passer du statut UP/DOWN à la **cause** : capter le **message d'erreur réel** du re-test (`checkStatus` du `ToolPlugin`, exceptions/stack), l'**historique des events** d'une souscription, et les **logs/tâches longues** (« pipelines »). Objectif : « pourquoi ça a planté », pas « combien de projets ». |
+| **P0 — Copilote de support** *(fait)* | Feature, config, **boucle d'agent + outils de diagnostic rights-aware** (`list_projects`, `check_project_health`, `refresh_subscription`, `get_tool_status`), chat streamé avec étapes d'outillage visibles, UI cartes+chat, câblage hôte, **passe de durcissement cybersécurité** (voir §6). |
+| **P1 — Vrai mode « bug »** *(fait, sauf logs)* | Passer du statut UP/DOWN à la **cause** : `refresh_subscription` capte désormais la **chaîne d'exceptions réelle** du `ToolPlugin` (caviardée), `get_subscription_history` date les transitions (« depuis quand »), `get_task_status` remonte la dernière tâche longue. Reste : **logs serveur** (sensible — les logs mélangent les données de tous les users, à cadrer admin-only). |
 | **P1bis — Coûts** *(idée gardée)* | Outil `get_cloud_costs` (via `plugin-prov`) — secondaire par rapport au mode bug. |
 | **P2 — Serveur MCP** | Réexposer `AiToolbox` comme **serveur MCP** standard, réutilisable par d'autres clients (IDE, Claude Desktop) au-delà de l'UI Ligoj. |
 | **P3 — Actions & audit** | Actions mutantes derrière confirmation, journalisation des échanges, Guardrails. |
@@ -263,8 +289,11 @@ backend démarré).
 ## 10. Décisions d'architecture
 
 - **Nouveau dépôt git dédié** (comme les autres plugins), pas un module dans le monorepo.
-- **Endpoint configurable d'emblée** : provider paramétrable (Anthropic/passerelle aujourd'hui,
-  Bedrock/Foundry en extension) plutôt qu'un fournisseur figé.
+- **100 % local, décision produit (17/07/2026)** : les DSI n'enverront pas leurs données
+  d'exploitation vers un cloud tiers, et n'installeront rien sur les postes — l'inférence est
+  **auto-hébergée dans la stack** (Ollama par défaut). Le protocole OpenAI-compatible garde
+  l'endpoint interchangeable (vLLM, passerelle…). Les providers cloud (Anthropic direct, Bedrock
+  SigV4) ont été implémentés puis **retirés** — l'historique git les conserve si besoin.
 - **Plusieurs cartes d'emblée** : accès + coûts + dépannage, pas un POC mono-usage.
 - **Rights-aware non négociable** : le contexte passe par les requêtes de visibilité existantes.
 
