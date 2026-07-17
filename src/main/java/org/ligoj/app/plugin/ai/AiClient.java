@@ -4,13 +4,10 @@
 package org.ligoj.app.plugin.ai;
 
 import java.net.URI;
-import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
-import java.nio.charset.StandardCharsets;
 import java.time.Duration;
-import java.time.Instant;
 
 import org.apache.commons.lang3.StringUtils;
 import org.ligoj.bootstrap.core.validation.ValidationJsonException;
@@ -20,25 +17,23 @@ import org.springframework.stereotype.Component;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.MissingNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 
 /**
- * Client de l'API Messages de Claude, en HTTP brut ({@link HttpClient} du JDK) — sans SDK ni
- * dépendance tierce, pour rester un plugin Ligoj mono-jar auto-suffisant.
+ * Client d'un serveur d'inférence <strong>local/auto-hébergé</strong> OpenAI-compatible
+ * ({@code POST /v1/chat/completions} : Ollama, vLLM, LM Studio, llama.cpp server, passerelle
+ * d'entreprise), en HTTP brut ({@link HttpClient} du JDK) — sans SDK ni dépendance tierce, pour
+ * rester un plugin Ligoj mono-jar auto-suffisant.
  * <p>
- * Deux fournisseurs :
- * <ul>
- * <li>{@code anthropic} : API Anthropic directe (clé d'API + endpoint optionnel via {@code base-url}).</li>
- * <li>{@code bedrock} : Amazon Bedrock ({@code InvokeModel}), auth SigV4 (identifiants AWS, jeton de
- * session supporté) ou Bearer (clé API Bedrock). Région et inference profile configurables.</li>
- * </ul>
+ * Les appels sont volontairement <strong>non streamés</strong> : sur Ollama 0.32, seul le mode
+ * non-stream honore {@code reasoning_effort=none} (zéro token de réflexion → latence x3-5 plus
+ * faible) ; en streaming, le raisonnement fuit dans le contenu. L'effet « mot à mot » est rendu
+ * côté UI. Aucune donnée ne part vers un fournisseur cloud : l'endpoint par défaut est un Ollama
+ * local.
  */
 @Component
 public class AiClient {
-
-	private static final String DEFAULT_BASE_URL = "https://api.anthropic.com";
-	private static final String ANTHROPIC_VERSION = "2023-06-01";
-	private static final String BEDROCK_ANTHROPIC_VERSION = "bedrock-2023-05-31";
 
 	private final ObjectMapper mapper = new ObjectMapper();
 	private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(15)).build();
@@ -47,86 +42,47 @@ public class AiClient {
 	private AiConfiguration configuration;
 
 	/**
-	 * Envoie une requête à l'API Messages et renvoie la réponse JSON parsée.
+	 * Envoie une conversation au serveur d'inférence et renvoie le message de l'assistant
+	 * ({@code choices[0].message} : {@code content} + éventuels {@code tool_calls}).
 	 *
 	 * @param system   prompt système (peut être {@code null}).
-	 * @param messages historique de la conversation (tableau de messages).
-	 * @param tools    déclaration des outils (peut être {@code null} ou vide).
-	 * @return la réponse JSON de l'API.
+	 * @param messages historique de la conversation (messages au format OpenAI).
+	 * @param tools    déclaration des outils au format OpenAI (peut être {@code null} ou vide).
+	 * @return le message de l'assistant, à réinjecter tel quel dans l'historique.
 	 */
 	public JsonNode createMessage(final String system, final ArrayNode messages, final ArrayNode tools) {
-		final var provider = StringUtils.lowerCase(StringUtils.defaultIfBlank(configuration.getProvider(),
-				AiConfiguration.DEFAULT_PROVIDER));
 		final ObjectNode body = mapper.createObjectNode();
+		body.put("model", configuration.getModel());
 		body.put("max_tokens", configuration.getMaxTokens());
-		if (StringUtils.isNotBlank(system)) {
-			body.put("system", system);
+		// Latency: thinking models (Qwen3…) burn seconds of reasoning tokens per agent round.
+		// "none" disables that generation entirely — only honored by Ollama in non-stream mode.
+		final var reasoningEffort = configuration.getReasoningEffort();
+		if (StringUtils.isNotBlank(reasoningEffort)) {
+			body.put("reasoning_effort", reasoningEffort);
 		}
-		body.set("messages", messages);
+		final ArrayNode allMessages = mapper.createArrayNode();
+		if (StringUtils.isNotBlank(system)) {
+			allMessages.add(mapper.createObjectNode().put("role", "system").put("content", system));
+		}
+		allMessages.addAll(messages);
+		body.set("messages", allMessages);
 		if (tools != null && !tools.isEmpty()) {
 			body.set("tools", tools);
 		}
 
-		return switch (provider) {
-		case "anthropic" -> callAnthropic(body);
-		case "bedrock" -> callBedrock(body);
-		default -> throw new ValidationJsonException(AiConfiguration.PREFIX + "provider", "provider-unknown",
-				provider);
-		};
-	}
-
-	/**
-	 * API Anthropic directe (ou passerelle compatible via {@code base-url}).
-	 */
-	private JsonNode callAnthropic(final ObjectNode body) {
+		final var builder = HttpRequest.newBuilder(URI.create(resolveBaseUrl() + "/v1/chat/completions"))
+				.header("content-type", "application/json").timeout(Duration.ofSeconds(300))
+				.POST(HttpRequest.BodyPublishers.ofString(writeBody(body)));
 		final var apiKey = configuration.getApiKey();
-		if (StringUtils.isBlank(apiKey)) {
-			throw new ValidationJsonException(AiConfiguration.PREFIX + "api-key", "NotBlank");
-		}
-		body.put("model", configuration.getModel());
-		final var request = HttpRequest.newBuilder(URI.create(resolveBaseUrl() + "/v1/messages"))
-				.header("x-api-key", apiKey).header("anthropic-version", ANTHROPIC_VERSION)
-				.header("content-type", "application/json").timeout(Duration.ofSeconds(120))
-				.POST(HttpRequest.BodyPublishers.ofString(writeBody(body))).build();
-		return send(request);
-	}
-
-	/**
-	 * Amazon Bedrock {@code InvokeModel}. Auth SigV4 si des identifiants AWS sont configurés,
-	 * sinon Bearer si une clé API Bedrock ({@code api-key}) est fournie.
-	 */
-	private JsonNode callBedrock(final ObjectNode body) {
-		body.put("anthropic_version", BEDROCK_ANTHROPIC_VERSION);
-		final var region = configuration.getRegion();
-		final var model = configuration.getBedrockModel();
-		final var encodedModel = URLEncoder.encode(model, StandardCharsets.UTF_8);
-		final var uri = URI.create(
-				"https://bedrock-runtime." + region + ".amazonaws.com/model/" + encodedModel + "/invoke");
-		final var payload = writeBody(body).getBytes(StandardCharsets.UTF_8);
-
-		final var builder = HttpRequest.newBuilder(uri).header("content-type", "application/json")
-				.header("accept", "application/json").timeout(Duration.ofSeconds(120))
-				.POST(HttpRequest.BodyPublishers.ofByteArray(payload));
-
-		final var accessKey = configuration.getAwsAccessKey();
-		final var apiKey = configuration.getApiKey();
-		if (StringUtils.isNotBlank(accessKey)) {
-			// SigV4 with (temporary) AWS credentials.
-			final var secretKey = configuration.getAwsSecretKey();
-			if (StringUtils.isBlank(secretKey)) {
-				throw new ValidationJsonException(AiConfiguration.PREFIX + "aws-secret-key", "NotBlank");
-			}
-			final var creds = new AwsV4Signer.Credentials(accessKey, secretKey,
-					configuration.getAwsSessionToken());
-			final var signed = AwsV4Signer.sign("POST", uri, "bedrock", region, payload, creds, Instant.now());
-			signed.forEach(builder::header);
-		} else if (StringUtils.isNotBlank(apiKey)) {
-			// Bedrock API key (bearer token).
+		if (StringUtils.isNotBlank(apiKey)) {
 			builder.header("Authorization", "Bearer " + apiKey);
-		} else {
-			throw new ValidationJsonException(AiConfiguration.PREFIX + "aws-access-key", "NotBlank");
 		}
-		return send(builder.build());
+		final var response = send(builder.build());
+		final var message = response.path("choices").path(0).path("message");
+		if (message instanceof MissingNode) {
+			throw new ValidationJsonException(AiConfiguration.PREFIX + "api", "ai-invalid-response");
+		}
+		return message;
 	}
 
 	private JsonNode send(final HttpRequest request) {
@@ -154,6 +110,20 @@ public class AiClient {
 	}
 
 	/**
+	 * Parse une chaîne JSON (ex. les {@code arguments} d'un tool call).
+	 *
+	 * @param json la chaîne JSON.
+	 * @return le nœud parsé, ou un objet vide si le JSON est invalide.
+	 */
+	public JsonNode readTree(final String json) {
+		try {
+			return mapper.readTree(json);
+		} catch (final Exception e) {
+			return mapper.createObjectNode();
+		}
+	}
+
+	/**
 	 * @return un nouveau nœud objet Jackson (fabrique partagée pour les appelants).
 	 */
 	public ObjectNode newObject() {
@@ -168,14 +138,17 @@ public class AiClient {
 	}
 
 	private String resolveBaseUrl() {
-		final var baseUrl = configuration.getBaseUrl();
-		if (StringUtils.isBlank(baseUrl)) {
-			return DEFAULT_BASE_URL;
-		}
-		// The API key is sent to this endpoint — refuse a non-TLS URL so it can never travel in clear.
-		if (!baseUrl.regionMatches(true, 0, "https://", 0, 8)) {
+		final var baseUrl = StringUtils.removeEnd(
+				StringUtils.defaultIfBlank(configuration.getBaseUrl(), AiConfiguration.DEFAULT_BASE_URL), "/");
+		// A Bearer token must never travel in clear outside the machine: with an api-key configured,
+		// plain http is only tolerated towards loopback. Keyless local/LAN endpoints (Ollama in a
+		// sibling container, e.g. http://ollama:11434) are fine over http.
+		final var isHttps = baseUrl.regionMatches(true, 0, "https://", 0, 8);
+		final var isLoopback = baseUrl.regionMatches(true, 0, "http://localhost", 0, 16)
+				|| baseUrl.regionMatches(true, 0, "http://127.0.0.1", 0, 16);
+		if (!isHttps && !isLoopback && StringUtils.isNotBlank(configuration.getApiKey())) {
 			throw new ValidationJsonException(AiConfiguration.PREFIX + "base-url", "https-required");
 		}
-		return StringUtils.removeEnd(baseUrl, "/");
+		return baseUrl;
 	}
 }
